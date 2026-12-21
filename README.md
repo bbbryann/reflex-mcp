@@ -77,6 +77,10 @@ PYTHONPATH=src python3 tests/test_cross_platform.py
 - **Not for competitive online games** (anti-cheat systems block synthetic input).
 - **No blind retries**: Timed-out mutating actions return `UNCERTAIN` until re-observed via `reflex_bg_see`.
 
+## Acknowledgments
+
+Thanks to the open-source communities behind **`cua-driver`** (optional background window driver), **Tesseract OCR**, the **Model Context Protocol (MCP)**, and **Freefall (MIT)**.
+
 ## License
 
 **MIT License** — see [`LICENSE`](./LICENSE) and [`NOTICE.md`](./NOTICE.md).

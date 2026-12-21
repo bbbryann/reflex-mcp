@@ -4,11 +4,9 @@
 
 `Python 3.11+` · `0 External Dependencies` · `Optional Rust cua-driver` · `macOS / Windows / Linux` · `MIT`
 
-A **local-first, zero-dependency desktop & browser MCP server** for **Claude Code, VS Code Copilot, Cursor, Codex CLI, Antigravity, Muse, and DeepSeek / OpenAI APIs**.
+![Reflex MCP — Background Desktop & Browser Automation Without Stealing Focus](assets/banner.jpg)
 
-<!-- Drop a 15-20s side-by-side clip at assets/demo.gif and uncomment:
-![Reflex MCP running in background without stealing mouse focus](assets/demo.gif)
--->
+A **local-first, zero-dependency desktop & browser MCP server** for **Claude Code, VS Code Copilot, Cursor, Codex CLI, Antigravity, Muse, and DeepSeek / OpenAI APIs**.
 
 ## The Problem (and the Fix)
 

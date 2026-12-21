@@ -1,0 +1,457 @@
+"""Zero-Dependency Universal MCP Server for Freefall v5.0-reflex (macOS / Windows / Linux).
+
+Architecture (SOLID / MVC / DIP):
+- Model: `TOOL_DEFS` schema + `MUTATING_ACTIONS` safety classification.
+- Transport (DIP): `IPCTransport` Protocol with default `FileIPCTransport` implementation.
+- View / Adapter: `MCPServerView` translates MCP JSON-RPC 2.0 requests (stdio) to
+  Freefall Turbo IPC actions and formats standard MCP responses with tool annotations.
+
+Works with ANY MCP-compatible AI client:
+- Antigravity, VS Code GitHub Copilot / Copilot Premium, OpenAI Codex CLI,
+  Claude Code, Cursor, Cline / Roo Code (DeepSeek / OpenRouter / Ollama).
+- Also exports OpenAI-compatible Function Calling `tools` JSON via `--openai-tools`
+  for direct DeepSeek / OpenAI / Gemini API scripts.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Protocol
+
+SERVER_NAME = "freefall-v5-reflex"
+SERVER_VERSION = "5.0.0"
+PROTOCOL_VERSION = "2024-11-05"
+
+MUTATING_ACTIONS = frozenset({
+    "bg_click", "bg_type", "bg_menu", "bg_act", "bg_plan",
+    "skill_run", "cdp_batch", "click", "type", "hotkey", "press_key",
+})
+
+READ_ONLY_ACTIONS = frozenset({
+    "status", "bg_windows", "bg_see", "skill_list", "cdp_tabs", "bg_ocr",
+})
+
+TOOL_DEFS: list[dict[str, Any]] = [
+    {
+        "name": "ff_status",
+        "action": "status",
+        "description": "Check Freefall v5.0-reflex daemon health, version, and Cua Driver readiness.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "ff_bg_windows",
+        "action": "bg_windows",
+        "description": "List open desktop windows (compact: wid, pid, app, title). Optionally filter by app name.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "description": "Optional app name substring filter"},
+                "all": {"type": "boolean", "description": "Include hidden/untitled windows"},
+            },
+        },
+    },
+    {
+        "name": "ff_bg_see",
+        "action": "bg_see",
+        "description": "Inspect a window or desktop in background without stealing focus. Returns observation-bound state_id, accessibility tree, and optional screenshot path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "description": "Target app name (e.g. 'Finder', 'Chrome', 'Notes')"},
+                "title": {"type": "string", "description": "Optional window title filter"},
+                "tree": {"type": "boolean", "description": "Include accessibility tree (default true)"},
+                "screenshot": {"type": "boolean", "description": "Save screenshot to ~/.freefall/outbox/latest_bg.jpg"},
+            },
+        },
+    },
+    {
+        "name": "ff_bg_click",
+        "action": "bg_click",
+        "description": "Background click (zero focus-steal) using state_id + (x,y) or element_token. Supports dry_run=true.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_id": {"type": "string", "description": "state_id returned by ff_bg_see"},
+                "app": {"type": "string"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "element_token": {"type": "string"},
+                "button": {"type": "string", "enum": ["left", "right"]},
+                "clicks": {"type": "integer"},
+                "strict": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "ff_bg_type",
+        "action": "bg_type",
+        "description": "Background text typing, single key press, or hotkey (zero focus-steal). Supports dry_run=true.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_id": {"type": "string"},
+                "app": {"type": "string"},
+                "text": {"type": "string"},
+                "submit": {"type": "boolean"},
+                "key": {"type": "string"},
+                "hotkey": {"type": "string", "description": "e.g. 'Command+S' or 'Control+S'"},
+                "strict": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "ff_bg_menu",
+        "action": "bg_menu",
+        "description": "Invoke a native app menu item in background (e.g. 'File > Save').",
+        "inputSchema": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "state_id": {"type": "string"},
+                "app": {"type": "string"},
+                "path": {"type": "string", "description": "Menu path separated by '>'"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "ff_bg_plan",
+        "action": "bg_plan",
+        "description": "Track 2: Execute up to 10-step branching micro-plan locally with micro-probes, human-yield watchdog, and optional save_skill compilation.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["steps"],
+            "properties": {
+                "state_id": {"type": "string"},
+                "app": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "object"}},
+                "max_steps": {"type": "integer"},
+                "human_yield": {"type": "boolean"},
+                "save_skill": {"type": "string", "description": "Compile successful plan into a zero-LLM Track 1 skill"},
+                "description": {"type": "string"},
+                "strict": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "ff_skill_save",
+        "action": "skill_save",
+        "description": "Track 1: Save a validated branching plan as a reusable zero-LLM local skill (~/.freefall/skills/<name>.json).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "steps"],
+            "properties": {
+                "name": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "object"}},
+                "app": {"type": "string"},
+                "description": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "ff_skill_run",
+        "action": "skill_run",
+        "description": "Track 1: Replay a compiled local skill at zero LLM cost with {{var}} substitution; returns fallback_to_llm=true on screen drift.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string"},
+                "state_id": {"type": "string"},
+                "app": {"type": "string"},
+                "vars": {"type": "object", "description": "Template variables for {{key}} placeholders"},
+                "strict": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "ff_skill_list",
+        "action": "skill_list",
+        "description": "List all compiled Track 1 local skills and their run statistics.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "ff_skill_delete",
+        "action": "skill_delete",
+        "description": "Delete a compiled Track 1 local skill by name.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        },
+    },
+    {
+        "name": "ff_cdp_tabs",
+        "action": "cdp_tabs",
+        "description": "Track 0: List open Chrome DevTools Protocol tabs on localhost (default port 9222).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"port": {"type": "integer"}},
+        },
+    },
+    {
+        "name": "ff_cdp_batch",
+        "action": "cdp_batch",
+        "description": "Track 0: Execute multiple DOM actions (click, type, eval, text, wait_selector, navigate) over a single WebSocket connection in 2-15ms/step.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["steps"],
+            "properties": {
+                "steps": {"type": "array", "items": {"type": "object"}},
+                "url_contains": {"type": "string"},
+                "title_contains": {"type": "string"},
+                "port": {"type": "integer"},
+                "ws_url": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "ff_bg_ocr",
+        "action": "bg_ocr",
+        "description": "Native hardware-accelerated OCR (Apple Silicon ANE Vision on macOS, WinRT Windows.Media.Ocr on Windows) with optional --roi cropping.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_path": {"type": "string"},
+                "app": {"type": "string"},
+                "screen_rect": {"type": "array", "items": {"type": "integer"}},
+                "roi": {"type": "array", "items": {"type": "integer"}},
+                "accurate": {"type": "boolean"},
+            },
+        },
+    },
+]
+
+_TOOL_BY_NAME = {t["name"]: t for t in TOOL_DEFS}
+
+
+def _tool_annotations(action: str) -> dict[str, bool]:
+    is_ro = action in READ_ONLY_ACTIONS
+    return {
+        "readOnlyHint": is_ro,
+        "destructiveHint": action == "skill_delete",
+        "idempotentHint": is_ro or action in ("skill_save", "skill_delete"),
+    }
+
+
+def resolve_freefall_root() -> Path:
+    env = os.environ.get("FREEFALL_HOME", "").strip()
+    if env:
+        return Path(env)
+    return Path.home() / ".freefall"
+
+
+class IPCTransport(Protocol):
+    """Dependency-Inverted transport contract for MCP -> Turbo Controller dispatch."""
+
+    def send(self, action: str, params: dict[str, Any], timeout_s: float = 25.0) -> dict[str, Any]: ...
+
+
+class FileIPCTransport:
+    """Zero-network file-based atomic inbox/outbox IPC transport."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+
+    def send(self, action: str, params: dict[str, Any], timeout_s: float = 25.0) -> dict[str, Any]:
+        base = self._root or resolve_freefall_root()
+        inbox = base / "inbox"
+        outbox = base / "outbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        outbox.mkdir(parents=True, exist_ok=True)
+
+        req_id = uuid.uuid4().hex[:12]
+        payload = {
+            "id": req_id,
+            "action": action,
+            "params": params,
+            "created_at": time.time(),
+            "timeout_s": timeout_s,
+        }
+        tmp = inbox / f".{req_id}.tmp"
+        dest = inbox / f"{req_id}.json"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(dest)
+
+        result_path = outbox / f"{req_id}.json"
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if result_path.exists():
+                text = result_path.read_text(encoding="utf-8")
+                result_path.unlink(missing_ok=True)
+                return json.loads(text)
+            time.sleep(0.015)
+
+        dest.unlink(missing_ok=True)
+        if action in MUTATING_ACTIONS and not params.get("dry_run"):
+            return {
+                "id": req_id,
+                "ok": False,
+                "tier": "ff_mcp",
+                "data": {"code": "UNCERTAIN", "reconcile": "bg_see"},
+                "error": f"UNCERTAIN: timeout ({timeout_s}s) — do not blind-retry; run ff_bg_see first",
+            }
+        return {
+            "id": req_id,
+            "ok": False,
+            "tier": "ff_mcp",
+            "error": f"timeout ({timeout_s}s) — is freefall turbo daemon running?",
+        }
+
+
+def send_ipc(
+    action: str,
+    params: dict[str, Any],
+    timeout_s: float = 25.0,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    return FileIPCTransport(root=root).send(action, params, timeout_s=timeout_s)
+
+
+def export_openai_tools() -> list[dict[str, Any]]:
+    """Export OpenAI/DeepSeek-compatible function-calling `tools` schema array."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["inputSchema"],
+            },
+        }
+        for t in TOOL_DEFS
+    ]
+
+
+class MCPServerView:
+    """MVC View/Protocol Adapter translating MCP JSON-RPC 2.0 over stdio to IPCTransport."""
+
+    def __init__(self, transport: IPCTransport | None = None) -> None:
+        self._transport: IPCTransport = transport or FileIPCTransport()
+
+    def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(msg, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+
+        req_id = msg.get("id")
+        if msg.get("jsonrpc") != "2.0":
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "jsonrpc must be '2.0'"}}
+
+        method = msg.get("method", "")
+        params = msg.get("params") or {}
+
+        # Notifications have no id -> no response
+        if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
+            return None
+
+        if method == "initialize":
+            client_proto = str(params.get("protocolVersion") or PROTOCOL_VERSION)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": client_proto,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                },
+            }
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+        if method == "tools/list":
+            tools = [
+                {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "inputSchema": t["inputSchema"],
+                    "annotations": _tool_annotations(t["action"]),
+                }
+                for t in TOOL_DEFS
+            ]
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
+
+        if method == "tools/call":
+            name = str(params.get("name", ""))
+            raw_args = params.get("arguments") or {}
+            tdef = _TOOL_BY_NAME.get(name)
+            if not tdef:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": f"Unknown tool: {name}"},
+                }
+            if not isinstance(raw_args, dict):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "arguments must be an object"},
+                }
+            # Copy caller arguments to avoid mutating the incoming RPC message
+            args = dict(raw_args)
+            timeout_s = float(args.pop("timeout_s", 25.0))
+            res = self._transport.send(tdef["action"], args, timeout_s=timeout_s)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                    "isError": not bool(res.get("ok")),
+                },
+            }
+
+        if req_id is None:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+
+
+def handle_rpc_message(msg: dict[str, Any], root: Path | None = None) -> dict[str, Any] | None:
+    return MCPServerView(FileIPCTransport(root=root)).handle_message(msg)
+
+
+def serve_stdio(transport: IPCTransport | None = None) -> int:
+    view = MCPServerView(transport=transport)
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+            sys.stdout.write(json.dumps(err, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+        resp = view.handle_message(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if "--openai-tools" in args:
+        print(json.dumps(export_openai_tools(), ensure_ascii=False, indent=2))
+        return 0
+    if "-h" in args or "--help" in args:
+        print("Usage: ff-mcp [--openai-tools]  (default: stdio MCP JSON-RPC 2.0 server)")
+        return 0
+    return serve_stdio()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

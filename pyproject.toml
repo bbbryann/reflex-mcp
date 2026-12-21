@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reflex-mcp"
+version = "5.0.0"
+description = "Zero-dependency background desktop reflex engine & universal MCP server (macOS / Windows / Linux)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = []
+keywords = [
+    "mcp",
+    "mcp-server",
+    "computer-use",
+    "desktop-automation",
+    "ai-agent",
+    "chrome-devtools-protocol",
+    "apple-silicon",
+    "ocr",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.scripts]
+ff = "freefall.turbo.ff_cli:main"
+ff-mcp = "freefall.turbo.mcp_server:main"
+ff-daemon = "freefall.turbo.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

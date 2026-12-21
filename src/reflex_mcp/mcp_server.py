@@ -1,4 +1,4 @@
-"""Zero-Dependency Universal MCP Server for Freefall v5.0-reflex (macOS / Windows / Linux).
+"""Zero-Dependency Universal MCP Server for Reflex MCP (macOS / Windows / Linux).
 
 Architecture (SOLID / MVC / DIP):
 - Model: `TOOL_DEFS` schema + `MUTATING_ACTIONS` safety classification.
@@ -23,8 +23,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Protocol
 
-SERVER_NAME = "freefall-v5-reflex"
-SERVER_VERSION = "5.0.0"
+SERVER_NAME = "reflex-mcp"
+SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 MUTATING_ACTIONS = frozenset({
@@ -38,13 +38,13 @@ READ_ONLY_ACTIONS = frozenset({
 
 TOOL_DEFS: list[dict[str, Any]] = [
     {
-        "name": "ff_status",
+        "name": "reflex_status",
         "action": "status",
-        "description": "Check Freefall v5.0-reflex daemon health, version, and Cua Driver readiness.",
+        "description": "Check Reflex MCP daemon health, version, and Cua Driver readiness.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
-        "name": "ff_bg_windows",
+        "name": "reflex_bg_windows",
         "action": "bg_windows",
         "description": "List open desktop windows (compact: wid, pid, app, title). Optionally filter by app name.",
         "inputSchema": {
@@ -56,7 +56,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_bg_see",
+        "name": "reflex_bg_see",
         "action": "bg_see",
         "description": "Inspect a window or desktop in background without stealing focus. Returns observation-bound state_id, accessibility tree, and optional screenshot path.",
         "inputSchema": {
@@ -65,18 +65,18 @@ TOOL_DEFS: list[dict[str, Any]] = [
                 "app": {"type": "string", "description": "Target app name (e.g. 'Finder', 'Chrome', 'Notes')"},
                 "title": {"type": "string", "description": "Optional window title filter"},
                 "tree": {"type": "boolean", "description": "Include accessibility tree (default true)"},
-                "screenshot": {"type": "boolean", "description": "Save screenshot to ~/.freefall/outbox/latest_bg.jpg"},
+                "screenshot": {"type": "boolean", "description": "Save screenshot to ~/.reflex-mcp/outbox/latest_bg.jpg"},
             },
         },
     },
     {
-        "name": "ff_bg_click",
+        "name": "reflex_bg_click",
         "action": "bg_click",
         "description": "Background click (zero focus-steal) using state_id + (x,y) or element_token. Supports dry_run=true.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "state_id": {"type": "string", "description": "state_id returned by ff_bg_see"},
+                "state_id": {"type": "string", "description": "state_id returned by reflex_bg_see"},
                 "app": {"type": "string"},
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
@@ -89,7 +89,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_bg_type",
+        "name": "reflex_bg_type",
         "action": "bg_type",
         "description": "Background text typing, single key press, or hotkey (zero focus-steal). Supports dry_run=true.",
         "inputSchema": {
@@ -107,7 +107,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_bg_menu",
+        "name": "reflex_bg_menu",
         "action": "bg_menu",
         "description": "Invoke a native app menu item in background (e.g. 'File > Save').",
         "inputSchema": {
@@ -122,7 +122,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_bg_plan",
+        "name": "reflex_bg_plan",
         "action": "bg_plan",
         "description": "Track 2: Execute up to 10-step branching micro-plan locally with micro-probes, human-yield watchdog, and optional save_skill compilation.",
         "inputSchema": {
@@ -142,9 +142,9 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_skill_save",
+        "name": "reflex_skill_save",
         "action": "skill_save",
-        "description": "Track 1: Save a validated branching plan as a reusable zero-LLM local skill (~/.freefall/skills/<name>.json).",
+        "description": "Track 1: Save a validated branching plan as a reusable zero-LLM local skill (~/.reflex-mcp/skills/<name>.json).",
         "inputSchema": {
             "type": "object",
             "required": ["name", "steps"],
@@ -157,7 +157,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_skill_run",
+        "name": "reflex_skill_run",
         "action": "skill_run",
         "description": "Track 1: Replay a compiled local skill at zero LLM cost with {{var}} substitution; returns fallback_to_llm=true on screen drift.",
         "inputSchema": {
@@ -174,13 +174,13 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_skill_list",
+        "name": "reflex_skill_list",
         "action": "skill_list",
         "description": "List all compiled Track 1 local skills and their run statistics.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
-        "name": "ff_skill_delete",
+        "name": "reflex_skill_delete",
         "action": "skill_delete",
         "description": "Delete a compiled Track 1 local skill by name.",
         "inputSchema": {
@@ -190,7 +190,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_cdp_tabs",
+        "name": "reflex_cdp_tabs",
         "action": "cdp_tabs",
         "description": "Track 0: List open Chrome DevTools Protocol tabs on localhost (default port 9222).",
         "inputSchema": {
@@ -199,7 +199,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_cdp_batch",
+        "name": "reflex_cdp_batch",
         "action": "cdp_batch",
         "description": "Track 0: Execute multiple DOM actions (click, type, eval, text, wait_selector, navigate) over a single WebSocket connection in 2-15ms/step.",
         "inputSchema": {
@@ -215,7 +215,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "ff_bg_ocr",
+        "name": "reflex_bg_ocr",
         "action": "bg_ocr",
         "description": "Native hardware-accelerated OCR (Apple Silicon ANE Vision on macOS, WinRT Windows.Media.Ocr on Windows) with optional --roi cropping.",
         "inputSchema": {
@@ -243,11 +243,21 @@ def _tool_annotations(action: str) -> dict[str, bool]:
     }
 
 
-def resolve_freefall_root() -> Path:
-    env = os.environ.get("FREEFALL_HOME", "").strip()
-    if env:
-        return Path(env)
-    return Path.home() / ".freefall"
+def resolve_state_root() -> Path:
+    for env_key in ("REFLEX_HOME", "FREEFALL_HOME"):
+        env = os.environ.get(env_key, "").strip()
+        if env:
+            return Path(env)
+    reflex_dir = Path.home() / ".reflex-mcp"
+    if (reflex_dir / "turbo_status.json").exists():
+        return reflex_dir
+    legacy_dir = Path.home() / ".freefall"
+    if (legacy_dir / "turbo_status.json").exists():
+        return legacy_dir
+    return reflex_dir
+
+
+resolve_freefall_root = resolve_state_root
 
 
 class IPCTransport(Protocol):
@@ -296,15 +306,15 @@ class FileIPCTransport:
             return {
                 "id": req_id,
                 "ok": False,
-                "tier": "ff_mcp",
+                "tier": "reflex_mcp",
                 "data": {"code": "UNCERTAIN", "reconcile": "bg_see"},
-                "error": f"UNCERTAIN: timeout ({timeout_s}s) — do not blind-retry; run ff_bg_see first",
+                "error": f"UNCERTAIN: timeout ({timeout_s}s) — do not blind-retry; run reflex_bg_see first",
             }
         return {
             "id": req_id,
             "ok": False,
-            "tier": "ff_mcp",
-            "error": f"timeout ({timeout_s}s) — is freefall turbo daemon running?",
+            "tier": "reflex_mcp",
+            "error": f"timeout ({timeout_s}s) — is reflex-daemon running?",
         }
 
 
@@ -448,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(export_openai_tools(), ensure_ascii=False, indent=2))
         return 0
     if "-h" in args or "--help" in args:
-        print("Usage: ff-mcp [--openai-tools]  (default: stdio MCP JSON-RPC 2.0 server)")
+        print("Usage: reflex-mcp [--openai-tools]  (default: stdio MCP JSON-RPC 2.0 server)")
         return 0
     return serve_stdio()
 

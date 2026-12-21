@@ -13,8 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from freefall.turbo import ipc_watcher, reflex_engine
-from freefall.turbo.mcp_server import FileIPCTransport, MCPServerView
+from reflex_mcp import ipc_watcher, reflex_engine
+from reflex_mcp.mcp_server import FileIPCTransport, MCPServerView
 
 
 def test_windows_dpi_aware_gdi_probe_and_winrt_ocr_mock() -> None:
@@ -148,13 +148,13 @@ def test_os_guarded_watcher_and_headless_ipc_roundtrip() -> None:
                         "jsonrpc": "2.0",
                         "id": 10,
                         "method": "tools/call",
-                        "params": {"name": "ff_status", "arguments": {}},
+                        "params": {"name": "reflex_status", "arguments": {}},
                     },
                 )
                 assert r_status is not None and r_status["result"]["isError"] is False
                 st_payload = json.loads(r_status["result"]["content"][0]["text"])
                 assert st_payload["ok"] is True
-                assert st_payload["data"]["v"] == "5.0-reflex"
+                assert st_payload["data"]["v"] == "1.0.0-reflex"
                 assert st_payload["data"]["platform"] == sys.platform
 
                 r_plan = await asyncio.to_thread(
@@ -164,7 +164,7 @@ def test_os_guarded_watcher_and_headless_ipc_roundtrip() -> None:
                         "id": 11,
                         "method": "tools/call",
                         "params": {
-                            "name": "ff_bg_plan",
+                            "name": "reflex_bg_plan",
                             "arguments": {
                                 "steps": [{"id": "s1", "op": "noop", "expect": {"kind": "always_true"}}],
                                 "dry_run": True,

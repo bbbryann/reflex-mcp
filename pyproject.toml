@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reflex-mcp"
-version = "5.0.0"
+version = "1.0.0"
 description = "Zero-dependency background desktop reflex engine & universal MCP server (macOS / Windows / Linux)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -33,9 +33,9 @@ classifiers = [
 ]
 
 [project.scripts]
-ff = "freefall.turbo.ff_cli:main"
-ff-mcp = "freefall.turbo.mcp_server:main"
-ff-daemon = "freefall.turbo.__main__:main"
+reflex = "reflex_mcp.cli:main"
+reflex-mcp = "reflex_mcp.mcp_server:main"
+reflex-daemon = "reflex_mcp.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

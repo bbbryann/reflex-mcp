@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Idempotent universal MCP installer for Freefall (ff-mcp).
+Idempotent universal MCP installer for Reflex MCP (reflex-mcp).
 Safely merges the 'freefall' MCP server entry into installed AI clients
 without overwriting existing MCP servers or settings.
 
@@ -29,19 +29,19 @@ def detect_ff_mcp_command(override: str | None = None) -> str:
         return override
     system = platform.system()
     if system == "Windows":
-        repo_cmd = Path(__file__).resolve().parent.parent / "bin" / "ff-mcp.cmd"
+        repo_cmd = Path(__file__).resolve().parent.parent / "bin" / "reflex-mcp.cmd"
         if repo_cmd.exists():
             return str(repo_cmd)
-        found = shutil.which("ff-mcp.cmd") or shutil.which("ff-mcp")
+        found = shutil.which("reflex-mcp.cmd") or shutil.which("reflex-mcp")
         return found or str(repo_cmd)
     # macOS / Linux: prefer absolute path so GUI apps (e.g. Antigravity from Dock) never hit PATH bugs
     candidates = [
-        Path.home() / ".local" / "bin" / "ff-mcp",
+        Path.home() / ".local" / "bin" / "reflex-mcp",
     ]
     for c in candidates:
         if c.exists():
             return str(c)
-    found = shutil.which("ff-mcp")
+    found = shutil.which("reflex-mcp")
     return found or str(candidates[0])
 
 
@@ -67,11 +67,11 @@ def merge_json_mcp(
     elif not isinstance(section, dict):
         raise ValueError(f"{path}['{root_key}'] is not a JSON object")
 
-    already_same = section.get("freefall") == entry
+    already_same = section.get("reflex-mcp") == entry
     if already_same:
         return "unchanged"
 
-    section["freefall"] = entry
+    section["reflex-mcp"] = entry
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
         if existed:
@@ -83,7 +83,7 @@ def merge_json_mcp(
 
 
 def merge_codex_toml(path: Path, command: str, dry_run: bool = False) -> str:
-    header = "[mcp_servers.freefall]"
+    header = "[mcp_servers.reflex_mcp]"
     escaped_cmd = command.replace("\\", "\\\\").replace('"', '\\"')
     block = f'{header}\ncommand = "{escaped_cmd}"\nargs = []\n'
 
@@ -178,13 +178,19 @@ def install_all(home: Path, command: str, dry_run: bool = False, only_existing_a
         status = merge_json_mcp(claude_path, "mcpServers", std_entry, dry_run=dry_run)
         results.append({"target": "Claude Code", "path": str(claude_path), "status": status})
 
+    # 6. Meta Muse Code CLI (~/.config/muse/settings.json)
+    muse_path = home / ".config" / "muse" / "settings.json"
+    if not only_existing_apps or muse_path.parent.exists():
+        status = merge_json_mcp(muse_path, "mcpServers", std_entry, dry_run=dry_run)
+        results.append({"target": "Muse Code CLI", "path": str(muse_path), "status": status})
+
     return results
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Register Freefall (ff-mcp) in local AI MCP configs.")
+    parser = argparse.ArgumentParser(description="Register Reflex MCP (reflex-mcp) in local AI MCP configs.")
     parser.add_argument("--home", type=Path, default=Path.home(), help="Target user home directory")
-    parser.add_argument("--command", type=str, default=None, help="Override path to ff-mcp executable")
+    parser.add_argument("--command", type=str, default=None, help="Override path to reflex-mcp executable")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
     parser.add_argument("--all", action="store_true", help="Create configs even for apps not currently installed")
     args = parser.parse_args()

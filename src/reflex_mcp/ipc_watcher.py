@@ -14,7 +14,7 @@ from .cua import CuaBackgroundExecutor, find_cua_binary
 from .events import AsyncEventBus
 from .models import CommandRequest, CommandResult, TurboEvent, TurboEventType
 
-TURBO_VERSION = "5.0-reflex"
+TURBO_VERSION = "1.0.0-reflex"
 MAX_LOG_BYTES = 32 * 1024  # Hard cap: 32 KB forever (no unbounded growth)
 KEEP_LOG_LINES = 100
 ACTIVE_POLL_S = 0.015
@@ -61,7 +61,7 @@ class FileIPCWatcher:
             "v": TURBO_VERSION,
             "platform": sys.platform,
             "cua": cua_bin is not None,
-            "freefall_sock": (self.base_dir / "control-8765.sock").exists(),
+            "state_dir": str(self.base_dir),
             "ts": int(time.time()),
         }
 
@@ -153,18 +153,30 @@ class FileIPCWatcher:
             self._write_status(False)
             await self.bus.publish(TurboEvent(event_type=TurboEventType.DAEMON_STOPPED, detail={"pid": os.getpid()}))
             if self._reload_requested:
-                os.execv(sys.executable, [sys.executable, "-m", "freefall.turbo"])
+                os.execv(sys.executable, [sys.executable, "-m", "reflex_mcp"])
+
+
+def resolve_default_state_dir() -> Path:
+    for env_key in ("REFLEX_HOME", "FREEFALL_HOME"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return Path(val)
+    reflex_dir = Path.home() / ".reflex-mcp"
+    if (reflex_dir / "turbo_status.json").exists():
+        return reflex_dir
+    legacy_dir = Path.home() / ".freefall"
+    if (legacy_dir / "turbo_status.json").exists():
+        return legacy_dir
+    return reflex_dir
 
 
 def build_default_watcher(base_dir: Path | None = None) -> FileIPCWatcher:
-    env_home = os.environ.get("FREEFALL_HOME", "").strip()
-    root = base_dir or (Path(env_home) if env_home else (Path.home() / ".freefall"))
+    root = base_dir or resolve_default_state_dir()
     bus = AsyncEventBus()
-    log_path = root / "turbo_events.jsonl"
+    log_path = root / "reflex_events.jsonl"
     _rotate_log(log_path)
 
     def _log_event(ev: TurboEvent) -> None:
-        # Log only lifecycle & final command outcomes (cuts log size by ~66%)
         if ev.event_type in (TurboEventType.COMMAND_RECEIVED, TurboEventType.COMMAND_ROUTED):
             return
         try:
@@ -185,28 +197,11 @@ def build_default_watcher(base_dir: Path | None = None) -> FileIPCWatcher:
     bus.subscribe(None, _log_event)
     cua = CuaBackgroundExecutor(outbox_dir=root / "outbox")
 
-    # Cross-platform OS guard: only register macOS-specific AppleScript/AX/Unix-sock executors on darwin.
     if sys.platform == "darwin":
-        from .executors import AccessibilityExecutor, FreefallVisionExecutor, NativeMacExecutor
-
-        native = NativeMacExecutor()
-        ax = AccessibilityExecutor()
-        vision = FreefallVisionExecutor(
-            socket_path=str(root / "control-8765.sock"),
-            outbox_dir=root / "outbox",
-        )
-        executors: list = [cua, native, ax, vision]
-        try:
-            from .skills import SkillExecutor
-
-            draw_pad = Path(__file__).resolve().parents[3] / "draw_pad.html"
-            skills = SkillExecutor(base_dir=root, native=native, vision=vision, draw_pad_path=draw_pad)
-            executors.insert(0, skills)
-        except ImportError:
-            pass
+        from .executors import AccessibilityExecutor, NativeMacExecutor
+        executors: list = [cua, NativeMacExecutor(), AccessibilityExecutor()]
     else:
         executors = [cua]
 
-    # Cua (Rust daemon, zero focus-steal) takes priority over slow JXA for list_apps & all bg_* ops!
     controller = TurboController(executors=executors, event_bus=bus)
     return FileIPCWatcher(base_dir=root, controller=controller, bus=bus)

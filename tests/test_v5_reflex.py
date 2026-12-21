@@ -13,15 +13,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from freefall.turbo.build_mono_cursor import THEME_ID, build_mono_lottie, write_theme_source
-from freefall.turbo.cdp_track0 import WS_GUID, run_cdp_batch
-from freefall.turbo.reflex_engine import (
+from reflex_mcp.build_mono_cursor import THEME_ID, build_mono_lottie, write_theme_source
+from reflex_mcp.cdp_track0 import WS_GUID, run_cdp_batch
+from reflex_mcp.reflex_engine import (
     BranchingPlanRunner,
     HumanYieldWatchdog,
     ProbeContext,
     validate_expect,
 )
-from freefall.turbo.skill_runner import CompiledSkillStore
+from reflex_mcp.skill_runner import CompiledSkillStore
 
 
 def _run_mock_cdp_pair() -> tuple[socket.socket, threading.Thread, list[str]]:
@@ -178,7 +178,7 @@ def test_04_branching_10_step_plan_and_probes() -> None:
 
 
 def test_05_cdp_track0_fragmented_ping_pong_batch() -> None:
-    from freefall.turbo import cdp_track0
+    from reflex_mcp import cdp_track0
 
     client_sock, thread, events = _run_mock_cdp_pair()
     orig_connect = cdp_track0._MinimalWebSocket.connect

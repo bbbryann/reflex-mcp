@@ -1,4 +1,4 @@
-"""Immutable domain models and events for Freefall Turbo Bridge (MVC Model / SRP)."""
+"""Immutable domain models and events for Reflex MCP (MVC Model / SRP)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from enum import Enum
 from typing import Any
 
 
-class TurboEventType(str, Enum):
+class ReflexEventType(str, Enum):
     DAEMON_STARTED = "daemon.started"
     DAEMON_STOPPED = "daemon.stopped"
     COMMAND_RECEIVED = "command.received"
@@ -24,8 +24,8 @@ class TurboEventType(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class TurboEvent:
-    event_type: TurboEventType
+class ReflexEvent:
+    event_type: ReflexEventType
     command_id: str | None = None
     tier: str | None = None
     action: str | None = None

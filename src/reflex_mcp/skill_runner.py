@@ -1,4 +1,4 @@
-"""Track 1: Zero-LLM Compiled Skill Runner (~/.freefall/skills/<name>.json).
+"""Track 1: Zero-LLM Compiled Skill Runner (~/.reflex-mcp/skills/<name>.json).
 
 Compiles verified `bg_plan` workflows into reusable local JSON skills with:
 - Strict skill name sanitization (`[a-zA-Z0-9_-]{1,64}`) and hard cap (`MAX_SKILLS=64`).
@@ -56,10 +56,10 @@ def _substitute_templates(obj: Any, variables: dict[str, Any]) -> Any:
 
 
 class CompiledSkillStore:
-    """Manages compiled Track 1 JSON skills under ~/.freefall/skills/."""
+    """Manages compiled Track 1 JSON skills under ~/.reflex-mcp/skills/."""
 
     def __init__(self, skills_dir: Path | None = None) -> None:
-        self.skills_dir = skills_dir or (Path.home() / ".freefall" / "skills")
+        self.skills_dir = skills_dir or (Path.home() / ".reflex-mcp" / "skills")
 
     def _path(self, name: str) -> Path:
         return self.skills_dir / f"{sanitize_skill_name(name)}.json"

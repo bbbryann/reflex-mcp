@@ -1,4 +1,4 @@
-"""Zero-network CLI client for Freefall Turbo File-IPC (~30ms round-trip, zero popups)."""
+"""Zero-network CLI client for Reflex MCP File-IPC (~30ms round-trip, zero popups)."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def send_command(
         time.sleep(0.025)
 
     dest.unlink(missing_ok=True)
-    return {"id": req_id, "ok": False, "tier": "client", "error": f"timeout waiting for turbo daemon ({timeout_s}s)"}
+    return {"id": req_id, "ok": False, "tier": "client", "error": f"timeout waiting for reflex daemon ({timeout_s}s)"}
 
 
 def main(argv: list[str] | None = None) -> int:

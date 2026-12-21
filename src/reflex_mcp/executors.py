@@ -1,4 +1,4 @@
-"""3-Tier SOLID Action Executors: Tier 1 Native macOS, Tier 2 AX Tree, Tier 3 Freefall Vision."""
+"""3-Tier SOLID Action Executors: Tier 1 Native macOS, Tier 2 AX Tree, Tier 3 Reflex Vision."""
 
 from __future__ import annotations
 
@@ -491,8 +491,8 @@ class AccessibilityExecutor:
         return info
 
 
-class FreefallVisionExecutor:
-    """Tier 3: Direct Freefall control-socket bridge (HID drive clicks, observe JPEG, mode)."""
+class ReflexVisionExecutor:
+    """Tier 3: Direct control-socket bridge (HID drive clicks, observe JPEG, mode)."""
 
     tier_name = "tier3_vision"
     ACTIONS = frozenset({"ff_act", "ff_observe", "ff_set_mode"})
@@ -502,8 +502,8 @@ class FreefallVisionExecutor:
         socket_path: str | None = None,
         outbox_dir: Path | None = None,
     ) -> None:
-        self._socket_path = socket_path or str(Path.home() / ".freefall" / "control-8765.sock")
-        self._outbox_dir = outbox_dir or Path.home() / ".freefall" / "outbox"
+        self._socket_path = socket_path or str(Path.home() / ".reflex-mcp" / "control-8765.sock")
+        self._outbox_dir = outbox_dir or Path.home() / ".reflex-mcp" / "outbox"
 
     def can_handle(self, action: str) -> bool:
         return action in self.ACTIONS
@@ -524,7 +524,7 @@ class FreefallVisionExecutor:
             if req.action == "ff_act":
                 lines = req.params.get("lines")
                 if not isinstance(lines, list) or not lines:
-                    raise ValueError("'lines' must be a non-empty list of Freefall commands")
+                    raise ValueError("'lines' must be a non-empty list of driver commands")
                 res = await self._call_socket("act", lines=[str(x) for x in lines])
                 if "error" in res:
                     raise RuntimeError(str(res["error"]))

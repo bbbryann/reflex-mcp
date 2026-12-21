@@ -1,4 +1,4 @@
-"""Async Event Bus for decoupling Turbo Bridge components (Event-Driven / OCP / DIP)."""
+"""Async Event Bus for decoupling Reflex MCP components (Event-Driven / OCP / DIP)."""
 
 from __future__ import annotations
 
@@ -8,26 +8,26 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
-from .models import TurboEvent, TurboEventType
+from .models import ReflexEvent, ReflexEventType
 
-EventHandler = Callable[[TurboEvent], None | Awaitable[None]]
+EventHandler = Callable[[ReflexEvent], None | Awaitable[None]]
 
 
 class EventBus(Protocol):
-    def subscribe(self, event_type: TurboEventType | None, handler: EventHandler) -> None: ...
-    async def publish(self, event: TurboEvent) -> None: ...
+    def subscribe(self, event_type: ReflexEventType | None, handler: EventHandler) -> None: ...
+    async def publish(self, event: ReflexEvent) -> None: ...
 
 
 class AsyncEventBus:
     """Lightweight async pub-sub bus; subscribing with None listens to all events."""
 
     def __init__(self) -> None:
-        self._handlers: dict[TurboEventType | None, list[EventHandler]] = defaultdict(list)
+        self._handlers: dict[ReflexEventType | None, list[EventHandler]] = defaultdict(list)
 
-    def subscribe(self, event_type: TurboEventType | None, handler: EventHandler) -> None:
+    def subscribe(self, event_type: ReflexEventType | None, handler: EventHandler) -> None:
         self._handlers[event_type].append(handler)
 
-    async def publish(self, event: TurboEvent) -> None:
+    async def publish(self, event: ReflexEvent) -> None:
         targets = [*self._handlers.get(event.event_type, ()), *self._handlers.get(None, ())]
         for handler in targets:
             try:

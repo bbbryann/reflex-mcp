@@ -1,4 +1,4 @@
-"""Track 2: Freefall v5.0 Reflex Engine — 10-Step Branching Micro-Plan + Local Micro-Probes.
+"""Track 2: Reflex MCP Engine — 10-Step Branching Micro-Plan + Local Micro-Probes.
 
 Zero-dependency core designed for M1 8GB:
 - `BranchingPlanRunner`: executes up to N steps (default 10) with conditional branching

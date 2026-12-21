@@ -1,4 +1,4 @@
-# Freefall v5.0-reflex Native Windows OCR (Windows 10/11 built-in WinRT Windows.Media.Ocr)
+# Reflex MCP Native Windows OCR (Windows 10/11 built-in WinRT Windows.Media.Ocr)
 # Zero external dependencies, zero GPU/RAM overhead, outputs identical JSON schema to fast_ocr.swift.
 param(
     [Parameter(Position = 0)]

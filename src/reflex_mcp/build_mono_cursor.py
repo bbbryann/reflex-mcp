@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-THEME_ID = "hk.askclaw.freefall.mono"
+THEME_ID = "io.github.bbbryann.reflex.mono"
 CPU_SPIKE_THRESHOLD_PCT = 45.0
 SEMANTIC_ACTIONS = (
     "idle",
@@ -116,15 +116,15 @@ def write_theme_source(out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     dot_manifest = {
         "version": "2",
-        "generator": "freefall-v5-reflex",
+        "generator": "reflex-mcp",
         "animations": [{"id": f"action_{act}"} for act in SEMANTIC_ACTIONS],
     }
     cua_theme = {
         "schema": "cua.cursor-theme/2",
         "id": THEME_ID,
-        "name": "Freefall Monochrome",
+        "name": "Reflex Monochrome",
         "version": "1.0.0",
-        "author": "Freefall Local",
+        "author": "Reflex MCP",
         "license": "MIT",
         "compatibility": {"profile": "cua-driver-actions-v2", "semantics": 2},
         "canvas": {"width": 128, "height": 128, "fps": 30},
@@ -183,12 +183,12 @@ def _run_cua(binary: str, *args: str, timeout: float = 8.0) -> tuple[int, str, s
 
 def apply_mono_cursor(
     cua_binary: str,
-    session: str = "ff",
+    session: str = "reflex",
     work_dir: Path | None = None,
     cpu_threshold: float = CPU_SPIKE_THRESHOLD_PCT,
 ) -> dict[str, Any]:
     """Configure minimal cursor effects, build/install monochrome theme, and guard #8345 CPU."""
-    base = work_dir or (Path.home() / ".freefall" / "cursor_theme")
+    base = work_dir or (Path.home() / ".reflex-mcp" / "cursor_theme")
     dot_lottie = write_theme_source(base / "src")
     built_pkg = base / f"{THEME_ID}.cua-theme"
     notes: list[str] = []

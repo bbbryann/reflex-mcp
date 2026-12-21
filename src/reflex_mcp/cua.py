@@ -1,7 +1,7 @@
 """Tier 2.5: Ultra-Lean Cua Driver Background Executor (v4.1-noca-lean).
 
 Features:
-- Persistent session ("ff") so element_token & screenshots stay valid across calls.
+- Persistent session ("reflex") so element_token & screenshots stay valid across calls.
 - NOCA-inspired Observation-Bound Actions: `bg_see` emits a compact `state_id`;
   mutating actions accepting `state_id` auto-resolve the target AND run a fast live
   preflight (window existence, bounds, title, visibility, space) before acting.
@@ -30,7 +30,7 @@ from .models import CommandRequest, CommandResult
 from .reflex_engine import BranchingPlanRunner, DEFAULT_MAX_STEPS, HumanYieldWatchdog, ProbeContext, pixel_roi_hash, run_ane_ocr
 from .skill_runner import CompiledSkillStore
 
-DEFAULT_SESSION = "ff"
+DEFAULT_SESSION = "reflex"
 STATE_TTL_S = 180.0
 MAX_STATES = 24
 MAX_UNCERTAIN = 16
@@ -174,7 +174,7 @@ class CuaBackgroundExecutor:
     })
 
     def __init__(self, outbox_dir: Path | None = None, session: str = DEFAULT_SESSION) -> None:
-        self._outbox_dir = outbox_dir or (Path.home() / ".freefall" / "outbox")
+        self._outbox_dir = outbox_dir or (Path.home() / ".reflex-mcp" / "outbox")
         self._session = session
         self._states: dict[str, _StateRecord] = {}
         self._uncertain: dict[str, dict[str, Any]] = {}

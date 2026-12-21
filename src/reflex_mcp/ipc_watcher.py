@@ -9,12 +9,12 @@ import sys
 import time
 from pathlib import Path
 
-from .controller import TurboController
+from .controller import ReflexController
 from .cua import CuaBackgroundExecutor, find_cua_binary
 from .events import AsyncEventBus
-from .models import CommandRequest, CommandResult, TurboEvent, TurboEventType
+from .models import CommandRequest, CommandResult, ReflexEvent, ReflexEventType
 
-TURBO_VERSION = "1.0.0-reflex"
+REFLEX_VERSION = "1.0.0"
 MAX_LOG_BYTES = 32 * 1024  # Hard cap: 32 KB forever (no unbounded growth)
 KEEP_LOG_LINES = 100
 ACTIVE_POLL_S = 0.015
@@ -32,12 +32,12 @@ def _rotate_log(path: Path) -> None:
 
 
 class FileIPCWatcher:
-    """Watches ~/.freefall/inbox/*.json with adaptive idle backoff & bounded disk footprint."""
+    """Watches ~/.reflex-mcp/inbox/*.json with adaptive idle backoff & bounded disk footprint."""
 
     def __init__(
         self,
         base_dir: Path,
-        controller: TurboController,
+        controller: ReflexController,
         bus: AsyncEventBus,
     ) -> None:
         self.base_dir = base_dir
@@ -58,7 +58,7 @@ class FileIPCWatcher:
         return {
             "pid": os.getpid(),
             "healthy": healthy,
-            "v": TURBO_VERSION,
+            "v": REFLEX_VERSION,
             "platform": sys.platform,
             "cua": cua_bin is not None,
             "state_dir": str(self.base_dir),
@@ -130,7 +130,7 @@ class FileIPCWatcher:
         self._prepare_dirs()
         self._cleanup_stale()
         self._write_status(True)
-        await self.bus.publish(TurboEvent(event_type=TurboEventType.DAEMON_STARTED, detail={"pid": os.getpid(), "v": TURBO_VERSION}))
+        await self.bus.publish(ReflexEvent(event_type=ReflexEventType.DAEMON_STARTED, detail={"pid": os.getpid(), "v": REFLEX_VERSION}))
         last_activity = time.monotonic()
         last_heartbeat = time.monotonic()
         last_cleanup = time.monotonic()
@@ -151,7 +151,7 @@ class FileIPCWatcher:
                 await asyncio.sleep(sleep_s)
         finally:
             self._write_status(False)
-            await self.bus.publish(TurboEvent(event_type=TurboEventType.DAEMON_STOPPED, detail={"pid": os.getpid()}))
+            await self.bus.publish(ReflexEvent(event_type=ReflexEventType.DAEMON_STOPPED, detail={"pid": os.getpid()}))
             if self._reload_requested:
                 os.execv(sys.executable, [sys.executable, "-m", "reflex_mcp"])
 
@@ -176,8 +176,8 @@ def build_default_watcher(base_dir: Path | None = None) -> FileIPCWatcher:
     log_path = root / "reflex_events.jsonl"
     _rotate_log(log_path)
 
-    def _log_event(ev: TurboEvent) -> None:
-        if ev.event_type in (TurboEventType.COMMAND_RECEIVED, TurboEventType.COMMAND_ROUTED):
+    def _log_event(ev: ReflexEvent) -> None:
+        if ev.event_type in (ReflexEventType.COMMAND_RECEIVED, ReflexEventType.COMMAND_ROUTED):
             return
         try:
             root.mkdir(parents=True, exist_ok=True)
@@ -203,5 +203,5 @@ def build_default_watcher(base_dir: Path | None = None) -> FileIPCWatcher:
     else:
         executors = [cua]
 
-    controller = TurboController(executors=executors, event_bus=bus)
+    controller = ReflexController(executors=executors, event_bus=bus)
     return FileIPCWatcher(base_dir=root, controller=controller, bus=bus)

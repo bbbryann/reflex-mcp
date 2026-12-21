@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from reflex_mcp.mcp_server import MCPServerView, TOOL_DEFS, export_openai_tools
-from reflex_mcp.models import TurboEventType
+from reflex_mcp.models import ReflexEventType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -57,7 +57,7 @@ def test_mcp_view_dip_annotations_and_immutability() -> None:
 
     # Verify Event-Driven model event types
     for ev in ("REFLEX_STEP_EXECUTED", "HUMAN_YIELD_TRIGGERED", "SKILL_REPLAYED", "SKILL_FALLBACK", "CDP_BATCH_EXECUTED"):
-        assert hasattr(TurboEventType, ev)
+        assert hasattr(ReflexEventType, ev)
 
 
 def test_mcp_stdio_live_handshake_with_headless_daemon() -> None:
@@ -128,7 +128,7 @@ def test_mcp_stdio_live_handshake_with_headless_daemon() -> None:
             })
             assert r_status is not None and r_status["result"]["isError"] is False
             payload = json.loads(r_status["result"]["content"][0]["text"])
-            assert payload["ok"] is True and payload["data"]["v"] == "1.0.0-reflex"
+            assert payload["ok"] is True and payload["data"]["v"] == "1.0.0"
 
             r_plan = _rpc({
                 "jsonrpc": "2.0",

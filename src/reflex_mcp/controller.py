@@ -7,10 +7,10 @@ from collections.abc import Sequence
 
 from .events import EventBus
 from .executors import ActionExecutor
-from .models import CommandRequest, CommandResult, TurboEvent, TurboEventType
+from .models import CommandRequest, CommandResult, ReflexEvent, ReflexEventType
 
 
-class TurboController:
+class ReflexController:
     """Routes commands to the highest-priority capable executor (DIP / OCP)."""
 
     def __init__(self, executors: Sequence[ActionExecutor], event_bus: EventBus) -> None:
@@ -19,8 +19,8 @@ class TurboController:
 
     async def handle(self, req: CommandRequest) -> CommandResult:
         await self._bus.publish(
-            TurboEvent(
-                event_type=TurboEventType.COMMAND_RECEIVED,
+            ReflexEvent(
+                event_type=ReflexEventType.COMMAND_RECEIVED,
                 command_id=req.id,
                 action=req.action,
             )
@@ -31,8 +31,8 @@ class TurboController:
         for executor in self._executors:
             if executor.can_handle(req.action):
                 await self._bus.publish(
-                    TurboEvent(
-                        event_type=TurboEventType.COMMAND_ROUTED,
+                    ReflexEvent(
+                        event_type=ReflexEventType.COMMAND_ROUTED,
                         command_id=req.id,
                         tier=executor.tier_name,
                         action=req.action,
@@ -40,11 +40,11 @@ class TurboController:
                 )
                 result = await executor.execute(req)
                 await self._bus.publish(
-                    TurboEvent(
+                    ReflexEvent(
                         event_type=(
-                            TurboEventType.COMMAND_EXECUTED
+                            ReflexEventType.COMMAND_EXECUTED
                             if result.ok
-                            else TurboEventType.COMMAND_FAILED
+                            else ReflexEventType.COMMAND_FAILED
                         ),
                         command_id=req.id,
                         tier=result.tier,
@@ -56,8 +56,8 @@ class TurboController:
 
         err = f"Unknown action: '{req.action}'"
         await self._bus.publish(
-            TurboEvent(
-                event_type=TurboEventType.COMMAND_FAILED,
+            ReflexEvent(
+                event_type=ReflexEventType.COMMAND_FAILED,
                 command_id=req.id,
                 action=req.action,
                 detail={"error": err},

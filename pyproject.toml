@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "reflex-mcp"
 version = "1.0.0"
-description = "Zero-dependency background desktop reflex engine & universal MCP server (macOS / Windows / Linux)"
+description = "Zero-dependency background desktop & browser MCP server. Automate Claude Code, Copilot, Cursor & Codex without stealing your mouse or burning vision tokens."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
@@ -13,11 +13,20 @@ dependencies = []
 keywords = [
     "mcp",
     "mcp-server",
+    "model-context-protocol",
     "computer-use",
     "desktop-automation",
+    "browser-automation",
     "ai-agent",
+    "claude-code",
+    "github-copilot",
+    "cursor",
+    "codex",
     "chrome-devtools-protocol",
     "apple-silicon",
+    "macos",
+    "windows",
+    "zero-dependency",
     "ocr",
 ]
 classifiers = [

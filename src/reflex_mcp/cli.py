@@ -1,4 +1,4 @@
-"""Cross-platform zero-dependency CLI for Freefall v5.0-reflex (macOS / Windows / Linux)."""
+"""Cross-platform zero-dependency CLI for Reflex MCP (macOS / Windows / Linux)."""
 
 from __future__ import annotations
 

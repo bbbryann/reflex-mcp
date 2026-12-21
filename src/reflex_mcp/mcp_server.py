@@ -4,7 +4,7 @@ Architecture (SOLID / MVC / DIP):
 - Model: `TOOL_DEFS` schema + `MUTATING_ACTIONS` safety classification.
 - Transport (DIP): `IPCTransport` Protocol with default `FileIPCTransport` implementation.
 - View / Adapter: `MCPServerView` translates MCP JSON-RPC 2.0 requests (stdio) to
-  Freefall Turbo IPC actions and formats standard MCP responses with tool annotations.
+  Reflex MCP IPC actions and formats standard MCP responses with tool annotations.
 
 Works with ANY MCP-compatible AI client:
 - Antigravity, VS Code GitHub Copilot / Copilot Premium, OpenAI Codex CLI,
@@ -257,11 +257,11 @@ def resolve_state_root() -> Path:
     return reflex_dir
 
 
-resolve_freefall_root = resolve_state_root
+
 
 
 class IPCTransport(Protocol):
-    """Dependency-Inverted transport contract for MCP -> Turbo Controller dispatch."""
+    """Dependency-Inverted transport contract for MCP -> Reflex Controller dispatch."""
 
     def send(self, action: str, params: dict[str, Any], timeout_s: float = 25.0) -> dict[str, Any]: ...
 
@@ -273,7 +273,7 @@ class FileIPCTransport:
         self._root = root
 
     def send(self, action: str, params: dict[str, Any], timeout_s: float = 25.0) -> dict[str, Any]:
-        base = self._root or resolve_freefall_root()
+        base = self._root or resolve_state_root()
         inbox = base / "inbox"
         outbox = base / "outbox"
         inbox.mkdir(parents=True, exist_ok=True)

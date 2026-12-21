@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Idempotent universal MCP installer for Reflex MCP (reflex-mcp).
-Safely merges the 'freefall' MCP server entry into installed AI clients
+Safely merges the 'reflex-mcp' MCP server entry into installed AI clients
 without overwriting existing MCP servers or settings.
 
 Supports:

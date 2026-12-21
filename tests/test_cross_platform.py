@@ -154,7 +154,7 @@ def test_os_guarded_watcher_and_headless_ipc_roundtrip() -> None:
                 assert r_status is not None and r_status["result"]["isError"] is False
                 st_payload = json.loads(r_status["result"]["content"][0]["text"])
                 assert st_payload["ok"] is True
-                assert st_payload["data"]["v"] == "1.0.0-reflex"
+                assert st_payload["data"]["v"] == "1.0.0"
                 assert st_payload["data"]["platform"] == sys.platform
 
                 r_plan = await asyncio.to_thread(

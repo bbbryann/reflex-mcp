@@ -1,4 +1,4 @@
-"""Adversarial & integration test suite for Freefall v5.0-reflex (Tracks 0, 1, 2 + Cursor)."""
+"""Adversarial & integration test suite for Reflex MCP (Tracks 0, 1, 2 + Cursor)."""
 
 from __future__ import annotations
 

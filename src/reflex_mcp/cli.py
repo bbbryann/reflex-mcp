@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from reflex_mcp.ipc_watcher import collect_doctor_report
 from reflex_mcp.mcp_server import send_ipc
 
 
@@ -50,7 +51,10 @@ def _parse_params(args: list[str]) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     if not args or args[0] in ("-h", "--help"):
-        print("Usage: reflex <status|reload|bg_windows|bg_see|bg_click|bg_type|bg_plan|skill_run|cdp_batch|bg_ocr|bg_cursor> [params]")
+        print("Usage: reflex <doctor|status|reload|bg_windows|bg_see|bg_click|bg_type|bg_plan|skill_list|skill_run|cdp_tabs|cdp_batch|bg_ocr|bg_cursor> [params]")
+        return 0
+    if args[0] == "doctor":
+        print(json.dumps(collect_doctor_report(), ensure_ascii=False, indent=2))
         return 0
     action = "daemon_reload" if args[0] == "reload" else args[0]
     try:

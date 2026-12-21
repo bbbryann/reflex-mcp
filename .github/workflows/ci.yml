@@ -28,20 +28,24 @@ jobs:
           PYTHONPATH: src
         run: python tests/test_v5_reflex.py
 
-      - name: Run Universal MCP, SOLID/DIP & zero-leak tests
+      - name: Run Universal MCP, SOLID/DIP, zero-daemon & zero-leak tests
         env:
           PYTHONPATH: src
         run: python tests/test_universal_mcp.py
 
-      - name: Run cross-platform & headless daemon tests
+      - name: Run cross-platform, kernel wakeup & headless daemon tests
         env:
           PYTHONPATH: src
         run: python tests/test_cross_platform.py
 
-      - name: Verify OpenAI/DeepSeek tool schema export
-        env:
-          PYTHONPATH: src
-        run: python -m reflex_mcp.mcp_server --openai-tools > tools_check.json
+      - name: Verify non-editable package install & bundled native helpers
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install --no-build-isolation --no-deps .
+          python -c "import importlib.resources as r, reflex_mcp; p = r.files('reflex_mcp'); assert p.joinpath('fast_ocr.swift').is_file(); assert p.joinpath('fast_ocr_win.ps1').is_file(); assert reflex_mcp.__version__ == '1.1.0'; print('OK package data + version', reflex_mcp.__version__)"
+          reflex doctor
+          reflex-install --dry-run
+          reflex-mcp --openai-tools > tools_check.json
 
       - name: Verify Windows launchers (Windows only)
         if: runner.os == 'Windows'

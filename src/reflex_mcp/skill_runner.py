@@ -55,6 +55,20 @@ def _substitute_templates(obj: Any, variables: dict[str, Any]) -> Any:
     return obj
 
 
+def _find_unresolved_vars(obj: Any) -> list[str]:
+    found: set[str] = set()
+    if isinstance(obj, str):
+        for m in TEMPLATE_RE.finditer(obj):
+            found.add(m.group(1))
+    elif isinstance(obj, list):
+        for x in obj:
+            found.update(_find_unresolved_vars(x))
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            found.update(_find_unresolved_vars(v))
+    return sorted(found)
+
+
 class CompiledSkillStore:
     """Manages compiled Track 1 JSON skills under ~/.reflex-mcp/skills/."""
 
@@ -145,6 +159,20 @@ class CompiledSkillStore:
     ) -> dict[str, Any]:
         rec = self.load_skill(name)
         steps = _substitute_templates(rec["steps"], variables or {})
+        missing = _find_unresolved_vars(steps)
+        if missing:
+            return {
+                "ok": False,
+                "status": "MISSING_VARS",
+                "missing_vars": missing,
+                "error": f"Missing template variable(s): {', '.join(missing)}",
+                "skill": rec["name"],
+                "track": "track1_compiled",
+                "fallback_to_llm": True,
+                "executed": 0,
+                "trace": [],
+                "ms": 0,
+            }
         runner = BranchingPlanRunner(
             action_runner=action_runner,
             watchdog=watchdog,

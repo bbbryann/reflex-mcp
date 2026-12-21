@@ -544,15 +544,6 @@ class ReflexVisionExecutor:
                 if "jpeg" in val:
                     self._outbox_dir.mkdir(parents=True, exist_ok=True)
                     raw = base64.b64decode(val["jpeg"])
-                    if bool(req.params.get("grid", True)):
-                        from .grid import render_grid_overlay
-                        raw, ow, oh = render_grid_overlay(
-                            raw,
-                            out_width=int(req.params.get("max_width", 960)),
-                            quality=int(req.params.get("quality", 68)),
-                        )
-                        meta["grid"] = "A1..P9"
-                        meta["screen"] = [ow, oh]
                     img_path = self._outbox_dir / "latest_screen.jpg"
                     img_path.write_bytes(raw)
                     meta["screen_path"] = str(img_path)

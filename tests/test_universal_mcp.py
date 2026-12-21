@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from reflex_mcp.mcp_server import MCPServerView, TOOL_DEFS, export_openai_tools
+from reflex_mcp.mcp_server import MCPServerView, SmartIPCTransport, TOOL_DEFS, export_openai_tools
 from reflex_mcp.models import ReflexEventType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -128,7 +128,7 @@ def test_mcp_stdio_live_handshake_with_headless_daemon() -> None:
             })
             assert r_status is not None and r_status["result"]["isError"] is False
             payload = json.loads(r_status["result"]["content"][0]["text"])
-            assert payload["ok"] is True and payload["data"]["v"] == "1.0.0"
+            assert payload["ok"] is True and payload["data"]["v"] == "1.1.0"
 
             r_plan = _rpc({
                 "jsonrpc": "2.0",
@@ -194,10 +194,96 @@ def test_cross_platform_assets_and_zero_leaks() -> None:
     assert not stale_imports, f"Stale legacy imports found: {stale_imports}"
 
 
+def test_zero_daemon_in_process_mcp_and_installer() -> None:
+    from unittest.mock import patch
+    from reflex_mcp import install
+
+    with tempfile.TemporaryDirectory(prefix="reflex_inproc_") as td:
+        base = Path(td) / ".reflex-mcp"
+        tr = SmartIPCTransport(root=base)
+        view = MCPServerView(transport=tr)
+        try:
+            r_status = view.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "reflex_status", "arguments": {}}})
+            assert r_status is not None and r_status["result"]["isError"] is False
+            st = json.loads(r_status["result"]["content"][0]["text"])
+            assert st["ok"] is True and st["tier"] == "inproc" and st["data"]["mode"] == "in_process"
+
+            r_list = view.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "reflex_skill_list", "arguments": {}}})
+            assert r_list is not None and r_list["result"]["isError"] is False
+
+            r_plan = view.handle_message({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "reflex_bg_plan", "arguments": {"steps": [{"id": "s1", "op": "noop", "expect": {"kind": "always_true"}}], "dry_run": True}},
+            })
+            assert r_plan is not None and r_plan["result"]["isError"] is False
+            assert json.loads(r_plan["result"]["content"][0]["text"])["data"]["status"] == "DRY_RUN_OK"
+        finally:
+            tr.close()
+
+        # Verify installer never writes nonexistent binary path & supports .bak + idempotency
+        fake_home = Path(td) / "home"
+        fake_home.mkdir()
+        (fake_home / ".claude.json").write_text('{"mcpServers":{"existing":{"command":"foo","args":[]}}}\n', encoding="utf-8")
+        with patch("shutil.which", return_value=None), patch.object(Path, "is_file", return_value=False):
+            cmd, cmd_args = install.detect_mcp_command()
+            assert cmd == sys.executable and cmd_args == ["-m", "reflex_mcp.mcp_server"]
+
+        res1 = install.install_all(fake_home, sys.executable, args=["-m", "reflex_mcp.mcp_server"], only_existing_apps=True)
+        assert any(r["target"] == "Claude Code" and r["status"] == "updated" for r in res1)
+        assert (fake_home / ".claude.json.bak").exists()
+        saved = json.loads((fake_home / ".claude.json").read_text(encoding="utf-8"))
+        assert "existing" in saved["mcpServers"] and "reflex-mcp" in saved["mcpServers"]
+
+        res2 = install.install_all(fake_home, sys.executable, args=["-m", "reflex_mcp.mcp_server"], only_existing_apps=True)
+        assert all(r["status"] == "unchanged" for r in res2)
+
+
+def test_events_published_on_skill_and_cdp() -> None:
+    import asyncio
+    from unittest.mock import patch
+    from reflex_mcp.cua import CuaBackgroundExecutor
+    from reflex_mcp.events import AsyncEventBus
+    from reflex_mcp.models import CommandRequest, ReflexEvent
+
+    seen: list[ReflexEventType] = []
+
+    async def _run() -> None:
+        with tempfile.TemporaryDirectory(prefix="reflex_ev_") as td:
+            bus = AsyncEventBus()
+            bus.subscribe(None, lambda ev: seen.append(ev.event_type))
+            ex = CuaBackgroundExecutor(outbox_dir=Path(td) / "outbox", event_bus=bus)
+            ex._skills.save_skill(
+                name="ev_test",
+                steps=[{"id": "s1", "op": "noop", "expect": {"kind": "always_true"}}],
+            )
+            r_ok = await ex.execute(CommandRequest(action="skill_run", params={"name": "ev_test", "human_yield": False}))
+            assert r_ok.ok is True
+            # Force fallback via missing var skill
+            ex._skills.save_skill(
+                name="ev_miss",
+                steps=[{"id": "s1", "op": "noop", "text": "{{missing_x}}"}],
+            )
+            r_fb = await ex.execute(CommandRequest(action="skill_run", params={"name": "ev_miss", "human_yield": False}))
+            assert r_fb.ok is True and r_fb.data.get("fallback_to_llm") is True
+
+            with patch("reflex_mcp.cua.run_cdp_batch", return_value={"ok": True, "count": 1, "ms": 2, "via": "http"}):
+                r_cdp = await ex.execute(CommandRequest(action="cdp_batch", params={"steps": [{"op": "eval", "expression": "1"}]}))
+                assert r_cdp.ok is True
+
+    asyncio.run(_run())
+    assert ReflexEventType.SKILL_REPLAYED in seen
+    assert ReflexEventType.SKILL_FALLBACK in seen
+    assert ReflexEventType.CDP_BATCH_EXECUTED in seen
+
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     test_mcp_view_dip_annotations_and_immutability()
     test_mcp_stdio_live_handshake_with_headless_daemon()
     test_openai_deepseek_tools_export()
+    test_zero_daemon_in_process_mcp_and_installer()
+    test_events_published_on_skill_and_cdp()
     test_cross_platform_assets_and_zero_leaks()
     print(f"ALL UNIVERSAL MCP, SOLID/DIP & ZERO-LEAK TESTS PASSED in {(time.monotonic() - t0) * 1000:.1f} ms")

@@ -10,11 +10,12 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 function Emit($ok, $text, $lines, $err) {
     $sw.Stop()
     $obj = [ordered]@{
-        ok    = [bool]$ok
-        ms    = [int]$sw.ElapsedMilliseconds
-        text  = [string]$text
-        lines = @($lines)
-        error = $err
+        ok     = [bool]$ok
+        engine = "winrt_ocr"
+        ms     = [int]$sw.ElapsedMilliseconds
+        text   = [string]$text
+        lines  = @($lines)
+        error  = $err
     }
     Write-Output ($obj | ConvertTo-Json -Compress -Depth 4)
 }

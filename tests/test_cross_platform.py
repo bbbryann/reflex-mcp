@@ -88,14 +88,19 @@ def test_windows_dpi_aware_gdi_probe_and_winrt_ocr_mock() -> None:
 
         fake_proc = SimpleNamespace(
             returncode=0,
-            stdout=json.dumps({"ok": True, "engine": "winrt_ocr", "text": "Hello Win11", "ms": 14}),
+            stdout=json.dumps({"ok": True, "engine": "winrt_ocr", "text": "Hello Win11", "lines": ["Hello Win11"], "ms": 14}),
             stderr="",
         )
         with patch.object(subprocess, "run", return_value=fake_proc) as mock_run:
             res = reflex_engine.run_ane_ocr(image_path="C:\\tmp\\a.png", roi=(0, 0, 100, 40))
-            assert res["ok"] is True and res["text"] == "Hello Win11"
+            assert res["ok"] is True and res["text"] == "Hello Win11" and res["engine"] == "winrt_ocr"
             cmd = mock_run.call_args[0][0]
             assert cmd[0] == "powershell" and "-Roi" in cmd
+
+            # Also verify screen_rect captures BGRA -> BMP temp file cleanly on Windows
+            res2 = reflex_engine.run_ane_ocr(screen_rect=(0, 0, 16, 16))
+            assert res2["ok"] is True and res2["engine"] == "winrt_ocr"
+            assert mock_run.call_args[0][0][-1].endswith(".bmp")
 
 
 def test_linux_pixel_probe_and_tesseract_ocr_mock() -> None:
@@ -117,7 +122,7 @@ def test_linux_pixel_probe_and_tesseract_ocr_mock() -> None:
         assert ocr_res["ok"] is True
         assert ocr_res["engine"] == "linux_tesseract"
         assert "Hello Linux OCR" in ocr_res["text"]
-        assert len(ocr_res["lines"]) == 2
+        assert ocr_res["lines"] == ["Hello Linux OCR", "Line 2"]
 
 
 def test_os_guarded_watcher_and_headless_ipc_roundtrip() -> None:
@@ -154,8 +159,10 @@ def test_os_guarded_watcher_and_headless_ipc_roundtrip() -> None:
                 assert r_status is not None and r_status["result"]["isError"] is False
                 st_payload = json.loads(r_status["result"]["content"][0]["text"])
                 assert st_payload["ok"] is True
-                assert st_payload["data"]["v"] == "1.0.0"
+                assert st_payload["data"]["v"] == "1.1.0"
                 assert st_payload["data"]["platform"] == sys.platform
+                if sys.platform == "darwin":
+                    assert st_payload["data"]["wakeup"] == "kqueue"
 
                 r_plan = await asyncio.to_thread(
                     view.handle_message,

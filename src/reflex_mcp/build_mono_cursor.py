@@ -10,6 +10,7 @@ CPU spikes with automatic rollback to `cua.default`.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import zipfile
@@ -153,7 +154,9 @@ def write_theme_source(out_dir: Path) -> Path:
 
 
 def sample_cua_cpu_pct(samples: int = 3, interval_s: float = 0.5) -> float:
-    """Measure peak CPU% of CuaDriver process via `ps`."""
+    """Measure peak CPU% of CuaDriver process via `ps` (POSIX only)."""
+    if os.name == "nt":
+        return 0.0
     peak = 0.0
     for idx in range(max(1, samples)):
         proc = subprocess.run(

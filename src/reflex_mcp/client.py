@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+from .mcp_server import resolve_state_root
 
 
 def send_command(
@@ -17,8 +18,7 @@ def send_command(
     base_dir: Path | None = None,
     timeout_s: float = 25.0,
 ) -> dict[str, Any]:
-    env_home = os.environ.get("FREEFALL_HOME", "").strip()
-    root = base_dir or (Path(env_home) if env_home else Path(os.environ.get("REFLEX_HOME") or os.environ.get("FREEFALL_HOME") or (Path.home() / ".reflex-mcp")))
+    root = base_dir or resolve_state_root()
     inbox = root / "inbox"
     outbox = root / "outbox"
     inbox.mkdir(parents=True, exist_ok=True)
@@ -44,7 +44,7 @@ def send_command(
             text = result_path.read_text(encoding="utf-8")
             result_path.unlink(missing_ok=True)
             return json.loads(text)
-        time.sleep(0.025)
+        time.sleep(0.015)
 
     dest.unlink(missing_ok=True)
     return {"id": req_id, "ok": False, "tier": "client", "error": f"timeout waiting for reflex daemon ({timeout_s}s)"}

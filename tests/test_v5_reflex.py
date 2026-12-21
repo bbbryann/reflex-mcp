@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from reflex_mcp.build_mono_cursor import THEME_ID, build_mono_lottie, write_theme_source
-from reflex_mcp.cdp_track0 import WS_GUID, run_cdp_batch
+from reflex_mcp.cdp_track0 import (
+    CDPClientError,
+    WS_GUID,
+    _xor_mask,
+    list_cdp_tabs,
+    run_cdp_batch,
+)
 from reflex_mcp.reflex_engine import (
     BranchingPlanRunner,
     HumanYieldWatchdog,
@@ -276,6 +282,159 @@ def test_07_mono_cursor_lottie_and_manifest(tmp_path: Path) -> None:
     assert len(theme["actions"]) == 12
 
 
+def test_08_fast_xor_mask_correctness() -> None:
+    key = b"\x37\xfa\x21\x3d"
+    for size in (0, 1, 2, 3, 4, 17, 1024, 100_000):
+        data = bytes((i * 13 + 7) & 0xFF for i in range(size))
+        expected = bytes(b ^ key[i & 3] for i, b in enumerate(data))
+        got = _xor_mask(data, key)
+        assert got == expected, f"xor mismatch at size={size}"
+        assert _xor_mask(got, key) == data
+
+
+def test_09_cdp_chrome144_devtools_active_port_fallback_and_flattened_session(tmp_path: Path) -> None:
+    from unittest.mock import patch
+    from reflex_mcp import cdp_track0
+
+    # Write fake DevToolsActivePort
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    dap = tmp_path / "DevToolsActivePort"
+    dap.write_text("9222\n/devtools/browser/test-uuid-123\n", encoding="utf-8")
+
+    # Mock HTTP returning 404 (Chrome 144+ UI toggle)
+    with patch.object(cdp_track0, "_list_tabs_via_http", return_value=(None, 404, "HTTP 404 from /json/list")):
+        # Case A: no DevToolsActivePort -> clear Chrome 144+ hint error
+        with patch.object(cdp_track0, "find_devtools_active_port", return_value=None):
+            try:
+                list_cdp_tabs(port=9222, timeout=0.5, devtools_active_port=None)
+                raise AssertionError("Expected CDPClientError on HTTP 404")
+            except CDPClientError as exc:
+                assert "404" in str(exc) and "DevToolsActivePort" in str(exc) or "chrome://inspect" in str(exc)
+
+        # Case B: DevToolsActivePort present -> Target.getTargets + flattened attachToTarget + Input.insertText
+        client_sock, conn = socket.socketpair()
+        seen_methods: list[tuple[str, str | None]] = []
+
+        def _send_srv(s: socket.socket, payload: bytes) -> None:
+            hdr = bytes([0x81, len(payload)]) if len(payload) < 126 else (bytes([0x81, 126]) + struct.pack("!H", len(payload)))
+            s.sendall(hdr + payload)
+
+        def _recv_cli(s: socket.socket) -> tuple[int, bytes]:
+            def _ex(n: int) -> bytes:
+                b = bytearray()
+                while len(b) < n:
+                    c = s.recv(n - len(b))
+                    if not c:
+                        raise EOFError
+                    b.extend(c)
+                return bytes(b)
+            b1, b2 = _ex(2)
+            op = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack("!H", _ex(2))[0]
+            elif ln == 127:
+                ln = struct.unpack("!Q", _ex(8))[0]
+            mk = _ex(4) if masked else b""
+            pl = _ex(ln)
+            return op, (_xor_mask(pl, mk) if masked else pl)
+
+        def _srv() -> None:
+            try:
+                while True:
+                    op, pl = _recv_cli(conn)
+                    if op == 0x8:
+                        break
+                    msg = json.loads(pl.decode("utf-8"))
+                    m = msg["method"]
+                    seen_methods.append((m, msg.get("sessionId")))
+                    if m == "Target.getTargets":
+                        resp = {"id": msg["id"], "result": {"targetInfos": [
+                            {"targetId": "T1", "type": "page", "title": "GitHub", "url": "https://github.com/bbbryann/reflex-mcp"}
+                        ]}}
+                    elif m == "Target.attachToTarget":
+                        assert msg["params"]["flatten"] is True
+                        resp = {"id": msg["id"], "result": {"sessionId": "S1"}}
+                    elif m == "Runtime.evaluate":
+                        resp = {"id": msg["id"], "result": {"result": {"value": {"ok": True, "mode": "cdp"}}}}
+                    else:
+                        resp = {"id": msg["id"], "result": {}}
+                    _send_srv(conn, json.dumps(resp).encode("utf-8"))
+            except EOFError:
+                pass
+            finally:
+                conn.close()
+
+        # First test tab discovery via DevToolsActivePort
+        t1 = threading.Thread(target=_srv, daemon=True)
+        t1.start()
+        orig_connect = cdp_track0._MinimalWebSocket.connect
+        try:
+            def _fake_connect(self: Any) -> None:
+                self._sock = client_sock
+                self._leftover = b""
+            cdp_track0._MinimalWebSocket.connect = _fake_connect  # type: ignore[method-assign]
+            tabs = list_cdp_tabs(port=9222, timeout=1.0, devtools_active_port=str(dap))
+            assert len(tabs) == 1 and tabs[0]["via"] == "browser_ws" and tabs[0]["target_id"] == "T1"
+        finally:
+            cdp_track0._MinimalWebSocket.connect = orig_connect  # type: ignore[method-assign]
+        t1.join(timeout=2.0)
+
+        # Now test flattened batch execution over a fresh socketpair
+        client_sock2, conn2 = socket.socketpair()
+        conn = conn2  # reuse handler closure variable
+        t2 = threading.Thread(target=_srv, daemon=True)
+        t2.start()
+        try:
+            def _fake_connect2(self: Any) -> None:
+                self._sock = client_sock2
+                self._leftover = b""
+            cdp_track0._MinimalWebSocket.connect = _fake_connect2  # type: ignore[method-assign]
+            with patch.object(cdp_track0, "list_cdp_tabs", return_value=tabs):
+                res = run_cdp_batch(
+                    steps=[
+                        {"op": "type", "selector": "#q", "text": "reflex-mcp", "method": "cdp", "submit": True},
+                        {"op": "press_key", "key": "Escape"},
+                    ],
+                    devtools_active_port=str(dap),
+                    timeout=2.0,
+                )
+            assert res["ok"] is True and res["via"] == "browser_ws"
+            assert ("Target.attachToTarget", None) in seen_methods
+            assert ("Input.insertText", "S1") in seen_methods
+            assert ("Input.dispatchKeyEvent", "S1") in seen_methods
+        finally:
+            cdp_track0._MinimalWebSocket.connect = orig_connect  # type: ignore[method-assign]
+        t2.join(timeout=2.0)
+
+
+def test_10_track1_missing_vars_and_async_ocr_probe(tmp_path: Path) -> None:
+    store = CompiledSkillStore(skills_dir=tmp_path)
+    store.save_skill(
+        name="search_repo",
+        steps=[{"id": "t", "op": "type", "text": "{{repo}}", "expect": {"kind": "ocr_contains", "text": "{{expected}}"}}],
+    )
+
+    async def _act(_s: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    miss = asyncio.run(store.run_skill("search_repo", action_runner=_act, variables={"repo": "reflex-mcp"}, human_yield=False))
+    assert miss["ok"] is False
+    assert miss["status"] == "MISSING_VARS"
+    assert miss["missing_vars"] == ["expected"]
+    assert miss["fallback_to_llm"] is True
+
+    # Verify BranchingPlanRunner awaits async ocr_fn cleanly
+    async def _async_ocr(**_kw: Any) -> dict[str, Any]:
+        await asyncio.sleep(0.005)
+        return {"ok": True, "ms": 5, "text": "READY_ASYNC"}
+
+    runner = BranchingPlanRunner(action_runner=_act, probes=ProbeContext(ocr_fn=_async_ocr))
+    r = asyncio.run(runner.run([{"id": "s1", "op": "noop", "expect": {"kind": "ocr_contains", "text": "READY_ASYNC", "timeout_ms": 50}}], human_yield=False))
+    assert r["ok"] is True and r["status"] == "PLAN_COMPLETE"
+
+
 if __name__ == "__main__":
     import tempfile
 
@@ -289,4 +448,7 @@ if __name__ == "__main__":
         test_05_cdp_track0_fragmented_ping_pong_batch()
         test_06_track1_skill_runner_compile_replay_and_fallback(p / "skills")
         test_07_mono_cursor_lottie_and_manifest(p / "cursor")
-    print(f"ALL 7 v5.0-reflex TESTS PASSED in {(time.monotonic() - t0) * 1000:.1f} ms")
+        test_08_fast_xor_mask_correctness()
+        test_09_cdp_chrome144_devtools_active_port_fallback_and_flattened_session(p / "dap")
+        test_10_track1_missing_vars_and_async_ocr_probe(p / "skills_miss")
+    print(f"ALL 10 v1.1.0-reflex TESTS PASSED in {(time.monotonic() - t0) * 1000:.1f} ms")

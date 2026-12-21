@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import hashlib
+import inspect
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -90,14 +92,132 @@ if sys.platform == "darwin":
         _CF = None
 
 
-def find_fast_ocr_binary() -> str | None:
+def find_fast_ocr_binary(auto_compile: bool = True) -> str | None:
     candidates = [
+        str(Path.home() / ".reflex-mcp" / "bin" / "fast_ocr"),
         str(Path.home() / ".local" / "bin" / "fast_ocr"),
     ]
     for p in candidates:
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
-    return shutil.which("fast_ocr")
+    found = shutil.which("fast_ocr")
+    if found:
+        return found
+    if auto_compile and sys.platform == "darwin":
+        src = Path(__file__).resolve().parent / "fast_ocr.swift"
+        swiftc = shutil.which("swiftc")
+        if src.is_file() and swiftc:
+            out_dir = Path.home() / ".reflex-mcp" / "bin"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            target = out_dir / "fast_ocr"
+            tmp = out_dir / f".fast_ocr.{os.getpid()}.tmp"
+            try:
+                proc = subprocess.run(
+                    [swiftc, "-O", str(src), "-o", str(tmp)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60.0,
+                    check=False,
+                )
+                if proc.returncode == 0 and tmp.is_file():
+                    os.replace(tmp, target)
+                    os.chmod(target, 0o755)
+                    return str(target)
+            except Exception:
+                pass
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return None
+
+
+def _win32_capture_bgra(x: int, y: int, w: int, h: int) -> bytes:
+    """Capture a screen rectangle on Windows as top-down 32-bit BGRA bytes (DPI-aware)."""
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
+    try:
+        shcore = getattr(ctypes.windll, "shcore", None)  # type: ignore[attr-defined]
+        if shcore is not None:
+            shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+        else:
+            user32.SetProcessDPIAware()
+    except Exception:
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    hdc_screen = user32.GetDC(0)
+    hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+    hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
+    gdi32.SelectObject(hdc_mem, hbmp)
+    gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, 0x00CC0020)
+
+    class _BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
+            ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+            ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32),
+            ("biYPelsPerMeter", ctypes.c_int32), ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32),
+        ]
+
+    bmi = _BITMAPINFOHEADER()
+    bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    bmi.biWidth = w
+    bmi.biHeight = -h
+    bmi.biPlanes = 1
+    bmi.biBitCount = 32
+    buf = (ctypes.c_ubyte * (w * h * 4))()
+    gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+    gdi32.DeleteObject(hbmp)
+    gdi32.DeleteDC(hdc_mem)
+    user32.ReleaseDC(0, hdc_screen)
+    return bytes(buf)
+
+
+def _encode_bmp_bgra32(bgra: bytes, w: int, h: int) -> bytes:
+    """Encode top-down 32-bit BGRA pixels into a valid uncompressed BMP (zero deps)."""
+    file_size = 54 + len(bgra)
+    file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54)
+    dib_header = struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, len(bgra), 2835, 2835, 0, 0)
+    return file_header + dib_header + bgra
+
+
+def _linux_capture_png(x: int, y: int, w: int, h: int) -> tuple[bytes, str] | None:
+    """Capture a screen rectangle on Linux via grim, ImageMagick import, maim, or scrot."""
+    linux_cmds: list[tuple[str, list[str]]] = []
+    if shutil.which("grim"):
+        linux_cmds.append(("linux_grim", ["grim", "-g", f"{x},{y} {w}x{h}", "-"]))
+    if shutil.which("import"):
+        linux_cmds.append(("linux_import", ["import", "-window", "root", "-crop", f"{w}x{h}+{x}+{y}", "png:-"]))
+    if shutil.which("maim"):
+        linux_cmds.append(("linux_maim", ["maim", "-g", f"{w}x{h}+{x}+{y}", "-f", "png"]))
+    for backend, cmd in linux_cmds:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=3.0, check=False)
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout, backend
+        except Exception:
+            continue
+    if shutil.which("scrot"):
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tmp_path = tf.name
+        try:
+            proc = subprocess.run(
+                ["scrot", "-o", "-a", f"{x},{y},{w},{h}", tmp_path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0, check=False,
+            )
+            if proc.returncode == 0 and os.path.exists(tmp_path):
+                data = Path(tmp_path).read_bytes()
+                if data:
+                    return data, "linux_scrot"
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return None
 
 
 def pixel_roi_hash(x: int, y: int, w: int = 32, h: int = 32) -> tuple[str, str]:
@@ -153,81 +273,17 @@ def pixel_roi_hash(x: int, y: int, w: int = 32, h: int = 32) -> tuple[str, str]:
     # Windows zero-dependency GDI32 BitBlt 32x32 RAM probe (with High-DPI awareness)
     if sys.platform == "win32":
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-            gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
-            try:
-                shcore = getattr(ctypes.windll, "shcore", None)  # type: ignore[attr-defined]
-                if shcore is not None:
-                    shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
-                else:
-                    user32.SetProcessDPIAware()
-            except Exception:
-                try:
-                    user32.SetProcessDPIAware()
-                except Exception:
-                    pass
-            hdc_screen = user32.GetDC(0)
-            hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
-            hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
-            gdi32.SelectObject(hdc_mem, hbmp)
-            gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, 0x00CC0020)
-
-            class _BITMAPINFOHEADER(ctypes.Structure):
-                _fields_ = [
-                    ("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
-                    ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
-                    ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32),
-                    ("biYPelsPerMeter", ctypes.c_int32), ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32),
-                ]
-
-            bmi = _BITMAPINFOHEADER()
-            bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-            bmi.biWidth = w
-            bmi.biHeight = -h
-            bmi.biPlanes = 1
-            bmi.biBitCount = 32
-            buf = (ctypes.c_ubyte * (w * h * 4))()
-            gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
-            gdi32.DeleteObject(hbmp)
-            gdi32.DeleteDC(hdc_mem)
-            user32.ReleaseDC(0, hdc_screen)
-            return hashlib.blake2b(bytes(buf), digest_size=8).hexdigest(), "win32_gdi"
+            raw = _win32_capture_bgra(x, y, w, h)
+            return hashlib.blake2b(raw, digest_size=8).hexdigest(), "win32_gdi"
         except Exception:
             pass
 
     # Linux Wayland/X11 micro-pixel probe (grim -> ImageMagick import -> maim -> scrot)
     if sys.platform.startswith("linux"):
-        linux_cmds: list[tuple[str, list[str]]] = []
-        if shutil.which("grim"):
-            linux_cmds.append(("linux_grim", ["grim", "-g", f"{x},{y} {w}x{h}", "-"]))
-        if shutil.which("import"):
-            linux_cmds.append(("linux_import", ["import", "-window", "root", "-crop", f"{w}x{h}+{x}+{y}", "png:-"]))
-        if shutil.which("maim"):
-            linux_cmds.append(("linux_maim", ["maim", "-g", f"{w}x{h}+{x}+{y}", "-f", "png"]))
-        for backend, cmd in linux_cmds:
-            try:
-                proc = subprocess.run(cmd, capture_output=True, timeout=3.0, check=False)
-                if proc.returncode == 0 and proc.stdout:
-                    return hashlib.blake2b(proc.stdout, digest_size=8).hexdigest(), backend
-            except Exception:
-                continue
-        if shutil.which("scrot"):
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                tmp_path = tf.name
-            try:
-                proc = subprocess.run(
-                    ["scrot", "-o", "-a", f"{x},{y},{w},{h}", tmp_path],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0, check=False,
-                )
-                if proc.returncode == 0 and os.path.exists(tmp_path):
-                    data = Path(tmp_path).read_bytes()
-                    if data:
-                        return hashlib.blake2b(data, digest_size=8).hexdigest(), "linux_scrot"
-            finally:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+        captured = _linux_capture_png(x, y, w, h)
+        if captured is not None:
+            data, backend = captured
+            return hashlib.blake2b(data, digest_size=8).hexdigest(), backend
 
     raise RuntimeError("MicroPixelProbe failed: no platform pixel probe returned pixels")
 
@@ -236,7 +292,7 @@ def run_ane_ocr(
     image_path: str | None = None,
     screen_rect: tuple[int, int, int, int] | None = None,
     roi: tuple[int, int, int, int] | None = None,
-    accurate: bool = False,
+    accurate: bool = True,
     timeout: float = 8.0,
 ) -> dict[str, Any]:
     """Run native OS OCR (macOS ANE Vision, Windows WinRT OCR, or Linux Tesseract)."""
@@ -244,25 +300,53 @@ def run_ane_ocr(
         ps1 = Path(__file__).resolve().parent / "fast_ocr_win.ps1"
         if not ps1.exists():
             raise RuntimeError(f"Windows OCR helper missing: {ps1}")
-        if not image_path:
-            raise ValueError("Windows OCR requires image_path (capture via CuaDriver bg_see first)")
-        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1), str(image_path)]
-        if roi is not None:
-            cmd.extend(["-Roi", ",".join(str(int(v)) for v in roi)])
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-        out = proc.stdout.strip()
-        if not out:
-            raise RuntimeError(proc.stderr.strip() or f"fast_ocr_win.ps1 exited with {proc.returncode}")
-        return json.loads(out)
+        tmp_bmp: str | None = None
+        target_img = image_path
+        if not target_img and screen_rect is not None:
+            sx, sy, sw, sh = (int(v) for v in screen_rect)
+            bgra = _win32_capture_bgra(sx, sy, max(1, sw), max(1, sh))
+            with tempfile.NamedTemporaryFile(suffix=".bmp", delete=False) as tf:
+                tmp_bmp = tf.name
+                tf.write(_encode_bmp_bgra32(bgra, max(1, sw), max(1, sh)))
+            target_img = tmp_bmp
+        if not target_img:
+            raise ValueError("Windows OCR requires image_path or screen_rect")
+        try:
+            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1), str(target_img)]
+            if roi is not None:
+                cmd.extend(["-Roi", ",".join(str(int(v)) for v in roi)])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            out = proc.stdout.strip()
+            if not out:
+                raise RuntimeError(proc.stderr.strip() or f"fast_ocr_win.ps1 exited with {proc.returncode}")
+            data = json.loads(out)
+            data.setdefault("engine", "winrt_ocr")
+            return data
+        finally:
+            if tmp_bmp:
+                try:
+                    os.unlink(tmp_bmp)
+                except OSError:
+                    pass
 
     if sys.platform.startswith("linux"):
         tess = shutil.which("tesseract")
         if not tess:
             raise RuntimeError("Linux OCR requires tesseract (install: sudo apt install tesseract-ocr)")
-        if not image_path:
-            raise ValueError("Linux OCR requires image_path (capture via CuaDriver bg_see first)")
+        tmp_cap: str | None = None
+        target_img = str(image_path) if image_path else ""
+        if not target_img and screen_rect is not None:
+            sx, sy, sw, sh = (int(v) for v in screen_rect)
+            captured = _linux_capture_png(sx, sy, max(1, sw), max(1, sh))
+            if captured is None:
+                raise RuntimeError("Linux screen_rect capture failed (install grim, imagemagick, maim, or scrot)")
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tmp_cap = tf.name
+                tf.write(captured[0])
+            target_img = tmp_cap
+        if not target_img:
+            raise ValueError("Linux OCR requires image_path or screen_rect")
         t0 = time.monotonic()
-        target_img = str(image_path)
         cropped_tmp: str | None = None
         if roi is not None:
             try:
@@ -289,19 +373,20 @@ def run_ane_ocr(
                 "ok": True,
                 "engine": "linux_tesseract",
                 "text": text,
-                "lines": [{"text": ln} for ln in lines],
+                "lines": lines,
                 "ms": int((time.monotonic() - t0) * 1000),
             }
         finally:
-            if cropped_tmp:
-                try:
-                    os.unlink(cropped_tmp)
-                except OSError:
-                    pass
+            for p in (cropped_tmp, tmp_cap):
+                if p:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
 
-    binary = find_fast_ocr_binary()
+    binary = find_fast_ocr_binary(auto_compile=True)
     if not binary:
-        raise RuntimeError("fast_ocr binary not found at ~/.local/bin/fast_ocr")
+        raise RuntimeError("fast_ocr binary not found (and swiftc unavailable to auto-compile fast_ocr.swift)")
     cmd = [binary]
     if screen_rect is not None:
         cmd.extend(["--screen-rect", ",".join(str(int(v)) for v in screen_rect)])
@@ -317,7 +402,9 @@ def run_ane_ocr(
     out = proc.stdout.strip()
     if not out:
         raise RuntimeError(proc.stderr.strip() or f"fast_ocr exited with {proc.returncode}")
-    return json.loads(out)
+    data = json.loads(out)
+    data.setdefault("engine", "macos_ane_vision")
+    return data
 
 
 class HumanYieldWatchdog:
@@ -497,8 +584,10 @@ class BranchingPlanRunner:
                     image_path=expect.get("image_path"),
                     screen_rect=tuple(srect) if srect else None,
                     roi=tuple(roi) if roi else None,
-                    accurate=bool(expect.get("accurate", False)),
+                    accurate=bool(expect.get("accurate", True)),
                 )
+                if inspect.isawaitable(res):
+                    res = await res
                 hay = str(res.get("text", ""))
                 found = (needle in hay) if case_sensitive else (needle.lower() in hay.lower())
                 matched = found if kind == "ocr_contains" else (not found)

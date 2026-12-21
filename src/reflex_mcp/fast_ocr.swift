@@ -5,6 +5,7 @@ import CoreGraphics
 
 struct OCRResult: Codable {
     let ok: Bool
+    let engine: String
     let ms: Int
     let text: String
     let lines: [String]
@@ -17,7 +18,7 @@ func emit(_ res: OCRResult) {
     if let data = try? enc.encode(res), let str = String(data: data, encoding: .utf8) {
         print(str)
     } else {
-        print("{\"ok\":false,\"ms\":0,\"text\":\"\",\"lines\":[],\"error\":\"encode_failed\"}")
+        print("{\"ok\":false,\"engine\":\"macos_ane_vision\",\"ms\":0,\"text\":\"\",\"lines\":[],\"error\":\"encode_failed\"}")
     }
 }
 
@@ -83,7 +84,7 @@ if let srect = screenRect {
 }
 
 guard var img = cgImage else {
-    emit(OCRResult(ok: false, ms: 0, text: "", lines: [], error: "failed_to_load_or_capture_image"))
+    emit(OCRResult(ok: false, engine: "macos_ane_vision", ms: 0, text: "", lines: [], error: "failed_to_load_or_capture_image"))
     exit(1)
 }
 
@@ -105,9 +106,9 @@ do {
     let observations = request.results ?? []
     let lines = observations.compactMap { $0.topCandidates(1).first?.string }
     let elapsed = Int((DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1_000_000)
-    emit(OCRResult(ok: true, ms: elapsed, text: lines.joined(separator: "\n"), lines: lines, error: nil))
+    emit(OCRResult(ok: true, engine: "macos_ane_vision", ms: elapsed, text: lines.joined(separator: "\n"), lines: lines, error: nil))
 } catch {
     let elapsed = Int((DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1_000_000)
-    emit(OCRResult(ok: false, ms: elapsed, text: "", lines: [], error: error.localizedDescription))
+    emit(OCRResult(ok: false, engine: "macos_ane_vision", ms: elapsed, text: "", lines: [], error: error.localizedDescription))
     exit(1)
 }

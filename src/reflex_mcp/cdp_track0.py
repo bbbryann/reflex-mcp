@@ -2,10 +2,11 @@
 
 Pure Python stdlib (socket + http.client + hashlib + struct + json) — zero external dependencies.
 Supports:
-- RFC6455 WebSocket handshake, masking, fragmented frame reassembly (FIN=0), Ping->Pong, and Close.
-- Listing Chrome debug tabs on localhost (default port 9222).
-- Single-connection `batch` execution of DOM ops (`click`, `type`, `eval`, `wait_selector`, `navigate`, `text`)
-  in 2-15ms per step with zero screenshots and zero repeated WebSocket handshakes.
+- Fast C-speed RFC6455 WebSocket masking, fragmented frame reassembly (FIN=0), Ping->Pong, Close.
+- Classic HTTP `/json/list` discovery (with strict status checking) AND Chrome 136/144+
+  `DevToolsActivePort` browser-WebSocket discovery (`Target.getTargets` + flattened `attachToTarget`).
+- Single-connection `batch` execution of DOM ops (`click`, `type`, `eval`, `wait_selector`,
+  `navigate`, `press_key`, `text`, `wait`, `raw`) in 2-15ms per step.
 """
 
 from __future__ import annotations
@@ -17,15 +18,98 @@ import json
 import os
 import socket
 import struct
+import sys
 import time
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+_KEY_MAP: dict[str, tuple[str, int, str]] = {
+    "enter": ("Enter", 13, "\r"),
+    "return": ("Enter", 13, "\r"),
+    "tab": ("Tab", 9, "\t"),
+    "escape": ("Escape", 27, ""),
+    "esc": ("Escape", 27, ""),
+    "backspace": ("Backspace", 8, ""),
+    "delete": ("Delete", 46, ""),
+    "space": (" ", 32, " "),
+    "arrowup": ("ArrowUp", 38, ""),
+    "arrowdown": ("ArrowDown", 40, ""),
+    "arrowleft": ("ArrowLeft", 37, ""),
+    "arrowright": ("ArrowRight", 39, ""),
+    "home": ("Home", 36, ""),
+    "end": ("End", 35, ""),
+    "pageup": ("PageUp", 33, ""),
+    "pagedown": ("PageDown", 34, ""),
+}
+
 
 class CDPClientError(RuntimeError):
     """Raised on WebSocket or CDP protocol failures."""
+
+
+def _xor_mask(data: bytes, mask_key: bytes) -> bytes:
+    """Fast stdlib C-speed WebSocket XOR masking using arbitrary-precision int."""
+    n = len(data)
+    if n == 0:
+        return b""
+    full_mask = (mask_key * ((n + 3) // 4))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(full_mask, "big")).to_bytes(n, "big")
+
+
+def _devtools_active_port_candidates(explicit_path: str | None = None) -> list[Path]:
+    if explicit_path:
+        return [Path(explicit_path)]
+    home = Path.home()
+    if sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+        return [
+            base / "Google" / "Chrome" / "DevToolsActivePort",
+            base / "Chromium" / "DevToolsActivePort",
+            base / "BraveSoftware" / "Brave-Browser" / "DevToolsActivePort",
+            base / "Microsoft Edge" / "DevToolsActivePort",
+        ]
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        return [
+            local_app / "Google" / "Chrome" / "User Data" / "DevToolsActivePort",
+            local_app / "Microsoft" / "Edge" / "User Data" / "DevToolsActivePort",
+            local_app / "BraveSoftware" / "Brave-Browser" / "User Data" / "DevToolsActivePort",
+            local_app / "Chromium" / "User Data" / "DevToolsActivePort",
+        ]
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    return [
+        cfg / "google-chrome" / "DevToolsActivePort",
+        cfg / "chromium" / "DevToolsActivePort",
+        cfg / "BraveSoftware" / "Brave-Browser" / "DevToolsActivePort",
+        cfg / "microsoft-edge" / "DevToolsActivePort",
+    ]
+
+
+def find_devtools_active_port(
+    port: int | None = None,
+    explicit_path: str | None = None,
+) -> tuple[int, str] | None:
+    """Locate Chrome 136/144+ DevToolsActivePort file returning (port, ws_path)."""
+    for candidate in _devtools_active_port_candidates(explicit_path):
+        try:
+            if not candidate.is_file():
+                continue
+            lines = [ln.strip() for ln in candidate.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+            if len(lines) < 2:
+                continue
+            cand_port = int(lines[0])
+            ws_path = lines[1]
+            if not ws_path.startswith("/"):
+                continue
+            if port is not None and cand_port != int(port):
+                continue
+            return cand_port, ws_path
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 class _MinimalWebSocket:
@@ -56,19 +140,23 @@ class _MinimalWebSocket:
             f"Sec-WebSocket-Key: {key}\r\n"
             f"Sec-WebSocket-Version: 13\r\n\r\n"
         )
-        sock.sendall(req.encode("ascii"))
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            chunk = sock.recv(4096)
-            if not chunk:
-                sock.close()
-                raise CDPClientError("WebSocket handshake closed unexpectedly")
-            buf += chunk
+        try:
+            sock.sendall(req.encode("ascii"))
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise CDPClientError("WebSocket handshake closed unexpectedly")
+                buf += chunk
+        except BaseException:
+            sock.close()
+            raise
         header_bytes, leftover = buf.split(b"\r\n\r\n", 1)
         header_text = header_bytes.decode("latin-1")
-        if "101" not in header_text.splitlines()[0]:
+        status_line = header_text.splitlines()[0] if header_text else ""
+        if "101" not in status_line:
             sock.close()
-            raise CDPClientError(f"WebSocket upgrade rejected: {header_text.splitlines()[0]}")
+            raise CDPClientError(f"WebSocket upgrade rejected: {status_line}")
         expected_accept = base64.b64encode(
             hashlib.sha1((key + WS_GUID).encode("ascii")).digest()
         ).decode("ascii")
@@ -107,8 +195,7 @@ class _MinimalWebSocket:
             header.append(0x80 | 127)
             header.extend(struct.pack("!Q", length))
         header.extend(mask_key)
-        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-        self._sock.sendall(bytes(header) + masked)
+        self._sock.sendall(bytes(header) + _xor_mask(payload, mask_key))
 
     def send_text(self, text: str) -> None:
         self._send_frame(0x1, text.encode("utf-8"))
@@ -129,7 +216,7 @@ class _MinimalWebSocket:
             mask_key = self._recv_exact(4) if masked else b""
             payload = self._recv_exact(length)
             if masked:
-                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+                payload = _xor_mask(payload, mask_key)
 
             if opcode == 0x9:  # Ping -> Pong immediately
                 self._send_frame(0xA, payload)
@@ -177,58 +264,13 @@ class _MinimalWebSocket:
         self.close()
 
 
-def list_cdp_tabs(port: int = 9222, timeout: float = 3.0) -> list[dict[str, Any]]:
-    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
-    try:
-        conn.request("GET", "/json/list")
-        resp = conn.getresponse()
-        raw = json.loads(resp.read().decode("utf-8"))
-    finally:
-        conn.close()
-    tabs: list[dict[str, Any]] = []
-    for item in raw:
-        if item.get("type") != "page":
-            continue
-        tabs.append({
-            "id": item.get("id", ""),
-            "title": str(item.get("title", ""))[:80],
-            "url": str(item.get("url", ""))[:160],
-            "ws": item.get("webSocketDebuggerUrl", ""),
-        })
-    return tabs
-
-
-def _pick_ws_url(
-    ws_url: str | None = None,
-    port: int = 9222,
-    url_contains: str = "",
-    title_contains: str = "",
-) -> str:
-    if ws_url:
-        return ws_url
-    tabs = list_cdp_tabs(port=port)
-    if not tabs:
-        raise CDPClientError(
-            f"No Chrome page tabs found on port {port} (launch Chrome with --remote-debugging-port={port})"
-        )
-    u_filt = url_contains.strip().lower()
-    t_filt = title_contains.strip().lower()
-    for tab in tabs:
-        if u_filt and u_filt not in tab["url"].lower():
-            continue
-        if t_filt and t_filt not in tab["title"].lower():
-            continue
-        if tab["ws"]:
-            return tab["ws"]
-    raise CDPClientError(f"No Chrome tab matched url='{url_contains}' title='{title_contains}'")
-
-
 class CDPSession:
-    """Single-connection CDP command runner."""
+    """Single-connection CDP command runner (supports flattened Target sessions)."""
 
-    def __init__(self, ws_url: str, timeout: float = 10.0) -> None:
+    def __init__(self, ws_url: str, timeout: float = 10.0, session_id: str | None = None) -> None:
         self._ws = _MinimalWebSocket(ws_url, timeout=timeout)
         self._next_id = 1
+        self._session_id = session_id
 
     def __enter__(self) -> CDPSession:
         self._ws.connect()
@@ -237,10 +279,18 @@ class CDPSession:
     def __exit__(self, *_: Any) -> None:
         self._ws.close()
 
-    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def call(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
         req_id = self._next_id
         self._next_id += 1
-        msg = {"id": req_id, "method": method, "params": params or {}}
+        msg: dict[str, Any] = {"id": req_id, "method": method, "params": params or {}}
+        sid = session_id if session_id is not None else self._session_id
+        if sid:
+            msg["sessionId"] = sid
         self._ws.send_text(json.dumps(msg, ensure_ascii=False))
         while True:
             raw = self._ws.recv_text()
@@ -249,6 +299,19 @@ class CDPSession:
                 if "error" in data:
                     raise CDPClientError(f"CDP {method} error: {data['error']}")
                 return data.get("result", {})
+
+    def attach_target(self, target_id: str) -> str:
+        """Attach to a page target via flattened CDP session on the same WebSocket."""
+        res = self.call(
+            "Target.attachToTarget",
+            {"targetId": target_id, "flatten": True},
+            session_id="",
+        )
+        sid = str(res.get("sessionId", ""))
+        if not sid:
+            raise CDPClientError(f"Target.attachToTarget did not return sessionId for {target_id!r}")
+        self._session_id = sid
+        return sid
 
     def eval_js(self, expression: str, await_promise: bool = True) -> Any:
         res = self.call(
@@ -264,6 +327,168 @@ class CDPSession:
         return res.get("result", {}).get("value")
 
 
+def _list_tabs_via_http(port: int, timeout: float) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
+    """Return (tabs, http_status, error_msg). tabs is None if HTTP endpoint unavailable."""
+    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+    try:
+        conn.request("GET", "/json/list")
+        resp = conn.getresponse()
+        body = resp.read()
+        status = resp.status
+    except (OSError, http.client.HTTPException) as exc:
+        return None, None, str(exc)
+    finally:
+        conn.close()
+
+    if status != 200:
+        return None, status, f"HTTP {status} from http://127.0.0.1:{port}/json/list"
+    if not body or not body.strip():
+        return None, status, f"Empty response body from http://127.0.0.1:{port}/json/list"
+    try:
+        raw = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, status, f"Invalid JSON from /json/list: {exc}"
+    if not isinstance(raw, list):
+        return None, status, f"Unexpected /json/list payload type: {type(raw).__name__}"
+
+    tabs: list[dict[str, Any]] = []
+    for item in raw:
+        if item.get("type") != "page":
+            continue
+        tabs.append({
+            "id": item.get("id", ""),
+            "title": str(item.get("title", ""))[:80],
+            "url": str(item.get("url", ""))[:160],
+            "ws": item.get("webSocketDebuggerUrl", ""),
+            "target_id": item.get("id", ""),
+            "via": "http",
+        })
+    return tabs, status, None
+
+
+def _list_tabs_via_browser_ws(ws_url: str, timeout: float) -> list[dict[str, Any]]:
+    with CDPSession(ws_url, timeout=timeout) as cdp:
+        res = cdp.call("Target.getTargets", {})
+    infos = res.get("targetInfos") or []
+    tabs: list[dict[str, Any]] = []
+    for item in infos:
+        if item.get("type") != "page":
+            continue
+        tid = str(item.get("targetId", ""))
+        tabs.append({
+            "id": tid,
+            "title": str(item.get("title", ""))[:80],
+            "url": str(item.get("url", ""))[:160],
+            "ws": ws_url,
+            "target_id": tid,
+            "via": "browser_ws",
+        })
+    return tabs
+
+
+def _chrome_144_hint(port: int) -> str:
+    return (
+        "Chrome 136/144+ blocks /json/list when enabled via chrome://inspect/#remote-debugging. "
+        "Click 'Allow' in Chrome's remote debugging prompt when connecting, OR launch Chrome with: "
+        f"--remote-debugging-port={port} --user-data-dir=/tmp/chrome-debug"
+    )
+
+
+def list_cdp_tabs(
+    port: int = 9222,
+    timeout: float = 2.5,
+    devtools_active_port: str | None = None,
+) -> list[dict[str, Any]]:
+    tabs, http_status, http_err = _list_tabs_via_http(port=port, timeout=timeout)
+    if tabs is not None:
+        return tabs
+
+    active = find_devtools_active_port(port=port, explicit_path=devtools_active_port)
+    if active is None and devtools_active_port is None:
+        # Also allow any port if DevToolsActivePort exists on default Chrome profile
+        active = find_devtools_active_port(port=None, explicit_path=None)
+
+    if active is not None:
+        ws_port, ws_path = active
+        ws_url = f"ws://127.0.0.1:{ws_port}{ws_path}"
+        try:
+            return _list_tabs_via_browser_ws(ws_url, timeout=timeout)
+        except (TimeoutError, socket.timeout) as exc:
+            raise CDPClientError(
+                f"Timed out waiting for Chrome DevToolsActivePort handshake ({ws_url}). {_chrome_144_hint(port)}"
+            ) from exc
+        except CDPClientError:
+            raise
+        except OSError as exc:
+            raise CDPClientError(f"Failed connecting to DevToolsActivePort ({ws_url}): {exc}") from exc
+
+    if http_status is not None:
+        raise CDPClientError(f"{http_err}. {_chrome_144_hint(port)}")
+    raise CDPClientError(
+        f"No Chrome CDP endpoint on 127.0.0.1:{port} ({http_err}). "
+        f"Launch Chrome with --remote-debugging-port={port} --user-data-dir=/tmp/chrome-debug"
+    )
+
+
+def _pick_target(
+    ws_url: str | None = None,
+    port: int = 9222,
+    url_contains: str = "",
+    title_contains: str = "",
+    timeout: float = 2.5,
+    devtools_active_port: str | None = None,
+) -> tuple[str, str | None]:
+    if ws_url:
+        return ws_url, None
+    tabs = list_cdp_tabs(port=port, timeout=timeout, devtools_active_port=devtools_active_port)
+    if not tabs:
+        raise CDPClientError(
+            f"No Chrome page tabs found on port {port} (launch Chrome with --remote-debugging-port={port})"
+        )
+    u_filt = url_contains.strip().lower()
+    t_filt = title_contains.strip().lower()
+    for tab in tabs:
+        if u_filt and u_filt not in tab["url"].lower():
+            continue
+        if t_filt and t_filt not in tab["title"].lower():
+            continue
+        if tab["ws"]:
+            target_id = tab.get("target_id") if tab.get("via") == "browser_ws" else None
+            return tab["ws"], target_id
+    raise CDPClientError(f"No Chrome tab matched url='{url_contains}' title='{title_contains}'")
+
+
+def _pick_ws_url(
+    ws_url: str | None = None,
+    port: int = 9222,
+    url_contains: str = "",
+    title_contains: str = "",
+) -> str:
+    ws, _ = _pick_target(ws_url=ws_url, port=port, url_contains=url_contains, title_contains=title_contains)
+    return ws
+
+
+def _dispatch_key(cdp: CDPSession, key_name: str, modifiers: int = 0) -> None:
+    low = key_name.strip().lower()
+    if low in _KEY_MAP:
+        key, code, text = _KEY_MAP[low]
+    elif len(key_name) == 1:
+        key, code, text = key_name, ord(key_name.upper()), key_name
+    else:
+        key, code, text = key_name, 0, ""
+    base_params: dict[str, Any] = {"key": key, "windowsVirtualKeyCode": code, "modifiers": modifiers}
+    down_params = dict(base_params)
+    down_params["type"] = "keyDown" if not text else "rawKeyDown"
+    if text:
+        down_params["text"] = text
+    cdp.call("Input.dispatchKeyEvent", down_params)
+    if text and low not in _KEY_MAP:
+        cdp.call("Input.dispatchKeyEvent", {"type": "char", "text": text, "key": key, "modifiers": modifiers})
+    up_params = dict(base_params)
+    up_params["type"] = "keyUp"
+    cdp.call("Input.dispatchKeyEvent", up_params)
+
+
 def run_cdp_batch(
     steps: list[dict[str, Any]],
     ws_url: str | None = None,
@@ -271,15 +496,25 @@ def run_cdp_batch(
     url_contains: str = "",
     title_contains: str = "",
     timeout: float = 10.0,
+    devtools_active_port: str | None = None,
 ) -> dict[str, Any]:
     """Execute a sequence of DOM operations over a single WebSocket connection."""
     if not isinstance(steps, list) or not steps:
         raise ValueError("cdp_batch requires a non-empty 'steps' list")
     t0 = time.monotonic()
-    target_ws = _pick_ws_url(ws_url=ws_url, port=port, url_contains=url_contains, title_contains=title_contains)
+    target_ws, target_id = _pick_target(
+        ws_url=ws_url,
+        port=port,
+        url_contains=url_contains,
+        title_contains=title_contains,
+        timeout=min(timeout, 3.0),
+        devtools_active_port=devtools_active_port,
+    )
     results: list[dict[str, Any]] = []
 
     with CDPSession(target_ws, timeout=timeout) as cdp:
+        if target_id:
+            cdp.attach_target(target_id)
         for idx, step in enumerate(steps):
             op = str(step.get("op") or step.get("action") or "").strip().lower()
             s_t0 = time.monotonic()
@@ -307,15 +542,29 @@ def run_cdp_batch(
                 text = str(step.get("text", ""))
                 if not sel:
                     raise ValueError(f"step {idx}: type requires 'selector'")
-                js = (
+                method = str(step.get("method", "auto")).lower()
+                clear_first = bool(step.get("clear", True))
+                focus_js = (
                     f"(() => {{ const el = document.querySelector({json.dumps(sel)}); "
-                    f"if (!el) return {{ok:false}}; el.focus(); "
-                    f"el.value = {json.dumps(text)}; "
+                    f"if (!el) return {{ok:false}}; "
+                    f"el.scrollIntoView({{block:'center'}}); el.focus(); "
+                    f"const isCE = Boolean(el.isContentEditable); "
+                    f"if ({json.dumps(method)} === 'cdp' || isCE) {{ "
+                    f"  if ({json.dumps(clear_first)}) {{ "
+                    f"    if (isCE) {{ const r = document.createRange(); r.selectNodeContents(el); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); }} "
+                    f"    else if (typeof el.select === 'function') {{ el.select(); }} "
+                    f"  }} "
+                    f"  return {{ok:true, mode:'cdp'}}; "
+                    f"}} "
+                    f"const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype; "
+                    f"const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set; "
+                    f"const nextVal = {json.dumps(text)}; "
+                    f"if (setter) setter.call(el, nextVal); else el.value = nextVal; "
                     f"el.dispatchEvent(new Event('input', {{bubbles:true}})); "
                     f"el.dispatchEvent(new Event('change', {{bubbles:true}})); "
-                    f"return {{ok:true}}; }})()"
+                    f"return {{ok:true, mode:'setter'}}; }})()"
                 )
-                val = cdp.eval_js(js)
+                val = cdp.eval_js(focus_js)
                 if not isinstance(val, dict) or not val.get("ok"):
                     return {
                         "ok": False,
@@ -324,6 +573,16 @@ def run_cdp_batch(
                         "steps": results,
                         "ms": int((time.monotonic() - t0) * 1000),
                     }
+                if val.get("mode") == "cdp":
+                    cdp.call("Input.insertText", {"text": text})
+                if step.get("submit"):
+                    _dispatch_key(cdp, "Enter")
+                results.append({"i": idx, "op": op, "ok": True, "mode": val.get("mode"), "ms": int((time.monotonic() - s_t0) * 1000)})
+            elif op == "press_key":
+                key_name = str(step.get("key", ""))
+                if not key_name:
+                    raise ValueError(f"step {idx}: press_key requires 'key'")
+                _dispatch_key(cdp, key_name, int(step.get("modifiers", 0)))
                 results.append({"i": idx, "op": op, "ok": True, "ms": int((time.monotonic() - s_t0) * 1000)})
             elif op == "eval":
                 expr = str(step.get("expression") or step.get("js") or "")
@@ -357,6 +616,14 @@ def run_cdp_batch(
             elif op == "navigate":
                 nav_url = str(step.get("url", ""))
                 cdp.call("Page.navigate", {"url": nav_url})
+                if bool(step.get("wait_load", False)):
+                    wait_ms = int(step.get("timeout_ms", 5000))
+                    deadline = time.monotonic() + wait_ms / 1000.0
+                    while time.monotonic() < deadline:
+                        state = cdp.eval_js("document.readyState")
+                        if state == "complete":
+                            break
+                        time.sleep(0.03)
                 results.append({"i": idx, "op": op, "ok": True, "ms": int((time.monotonic() - s_t0) * 1000)})
             elif op == "wait":
                 time.sleep(float(step.get("seconds", 0.1)))
@@ -371,6 +638,7 @@ def run_cdp_batch(
     return {
         "ok": True,
         "ws": target_ws,
+        "via": "browser_ws" if target_id else "page_ws",
         "count": len(results),
         "steps": results,
         "ms": int((time.monotonic() - t0) * 1000),

@@ -26,7 +26,8 @@ from typing import Any
 
 from .build_mono_cursor import apply_mono_cursor
 from .cdp_track0 import list_cdp_tabs, run_cdp_batch
-from .models import CommandRequest, CommandResult
+from .events import EventBus
+from .models import CommandRequest, CommandResult, ReflexEvent, ReflexEventType
 from .reflex_engine import BranchingPlanRunner, DEFAULT_MAX_STEPS, HumanYieldWatchdog, ProbeContext, pixel_roi_hash, run_ane_ocr
 from .skill_runner import CompiledSkillStore
 
@@ -173,12 +174,24 @@ class CuaBackgroundExecutor:
         "cdp_batch",
     })
 
-    def __init__(self, outbox_dir: Path | None = None, session: str = DEFAULT_SESSION) -> None:
+    def __init__(
+        self,
+        outbox_dir: Path | None = None,
+        session: str = DEFAULT_SESSION,
+        event_bus: EventBus | None = None,
+    ) -> None:
         self._outbox_dir = outbox_dir or (Path.home() / ".reflex-mcp" / "outbox")
         self._session = session
+        self._bus = event_bus
         self._states: dict[str, _StateRecord] = {}
         self._uncertain: dict[str, dict[str, Any]] = {}
         self._skills = CompiledSkillStore(skills_dir=self._outbox_dir.parent / "skills")
+
+    async def _emit(self, event_type: ReflexEventType, action: str, detail: dict[str, Any]) -> None:
+        if self._bus is not None:
+            await self._bus.publish(
+                ReflexEvent(event_type=event_type, tier=self.tier_name, action=action, detail=detail)
+            )
 
     def can_handle(self, action: str) -> bool:
         return action in self.ACTIONS
@@ -771,7 +784,27 @@ class CuaBackgroundExecutor:
             meta = await self._fetch_window_meta(int(target["pid"]), target.get("window_id"))
             return str((meta or {}).get("title") or (meta or {}).get("name") or "")
 
-        return ProbeContext(pixel_hash_fn=pixel_roi_hash, ocr_fn=run_ane_ocr, title_fn=_title_fn)
+        async def _ocr_fn(
+            image_path: str | None = None,
+            screen_rect: tuple[int, int, int, int] | None = None,
+            roi: tuple[int, int, int, int] | None = None,
+            accurate: bool = True,
+        ) -> dict[str, Any]:
+            img = image_path
+            srect = screen_rect
+            eff_roi = roi
+            if not img and not srect:
+                see_res = await self._do_bg_see({"target": target, "screenshot": True, "tree": False})
+                img = see_res.get("screen")
+            elif not img and srect:
+                see_res = await self._do_bg_see({"target": target, "screenshot": True, "tree": False})
+                img = see_res.get("screen")
+                if img and not eff_roi:
+                    eff_roi = srect
+                    srect = None
+            return await asyncio.to_thread(run_ane_ocr, img, srect, eff_roi, accurate)
+
+        return ProbeContext(pixel_hash_fn=pixel_roi_hash, ocr_fn=_ocr_fn, title_fn=_title_fn)
 
     async def _do_bg_plan(self, params: dict[str, Any]) -> dict[str, Any]:
         """Track 2: Execute up to 10-step branching micro-plan with local probes & human-yield guard."""
@@ -793,6 +826,19 @@ class CuaBackgroundExecutor:
             human_yield=_as_bool(params.get("human_yield"), True),
             dry_run=dry_run,
         )
+        if not dry_run:
+            if res.get("status") == "HUMAN_YIELD":
+                await self._emit(
+                    ReflexEventType.HUMAN_YIELD_TRIGGERED,
+                    "bg_plan",
+                    {"paused_at": res.get("paused_at"), "executed": res.get("executed", 0)},
+                )
+            else:
+                await self._emit(
+                    ReflexEventType.REFLEX_STEP_EXECUTED,
+                    "bg_plan",
+                    {"status": res.get("status"), "executed": res.get("executed", 0), "ms": res.get("ms", 0)},
+                )
         res["pid"] = target.get("pid")
         res["wid"] = target.get("window_id")
         if preflighted:
@@ -846,6 +892,13 @@ class CuaBackgroundExecutor:
             human_yield=_as_bool(params.get("human_yield"), True),
             dry_run=_as_bool(params.get("dry_run"), False),
         )
+        if not _as_bool(params.get("dry_run"), False):
+            ev_type = ReflexEventType.SKILL_REPLAYED if res.get("ok") else ReflexEventType.SKILL_FALLBACK
+            await self._emit(
+                ev_type,
+                "skill_run",
+                {"skill": name, "status": res.get("status"), "ms": res.get("ms", 0)},
+            )
         res["pid"] = target.get("pid")
         res["wid"] = target.get("window_id")
         if preflighted:
@@ -857,7 +910,7 @@ class CuaBackgroundExecutor:
         return {"count": len(tabs), "tabs": tabs}
 
     async def _do_cdp_batch(self, params: dict[str, Any]) -> dict[str, Any]:
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             run_cdp_batch,
             params.get("steps") or [],
             params.get("ws_url"),
@@ -866,6 +919,12 @@ class CuaBackgroundExecutor:
             str(params.get("title_contains", "")),
             float(params.get("timeout", 10.0)),
         )
+        await self._emit(
+            ReflexEventType.CDP_BATCH_EXECUTED,
+            "cdp_batch",
+            {"ok": res.get("ok"), "count": res.get("count", 0), "ms": res.get("ms", 0), "via": res.get("via")},
+        )
+        return res
 
     async def _do_bg_ocr(self, params: dict[str, Any]) -> dict[str, Any]:
         srect = params.get("screen_rect")
@@ -890,7 +949,7 @@ class CuaBackgroundExecutor:
             image_path,
             tuple(srect) if srect else None,
             tuple(roi) if roi else None,
-            _as_bool(params.get("accurate"), False),
+            _as_bool(params.get("accurate"), True),
         )
 
     async def _do_bg_cursor(self, params: dict[str, Any]) -> dict[str, Any]:

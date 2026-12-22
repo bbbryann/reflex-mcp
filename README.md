@@ -3,11 +3,18 @@
 **Let AI control your browser and desktop in the background — without stealing your mouse, burning vision tokens, or wasting idle CPU.**
 
 [![CI](https://github.com/bbbryann/reflex-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/bbbryann/reflex-mcp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bbbryann/reflex-mcp)](https://github.com/bbbryann/reflex-mcp/releases/latest)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Dependencies: 0](https://img.shields.io/badge/deps-0%20stdlib%20only-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-black)
 
 ![Reflex MCP — Background Desktop & Browser Automation Without Stealing Focus](assets/banner.jpg)
+
+## See It in 20 Seconds
+
+![Reflex MCP 20s Demo — Background Execution, 0% Idle CPU, 0-Token Skill Replay](assets/demo.gif)
+
+*Full 1080p launch video with audio (`reflex-mcp-promo-1080p.mp4`) and prebuilt wheels are attached to the [latest Release](https://github.com/bbbryann/reflex-mcp/releases/latest).*
 
 ## Install in 10 Seconds — Just Tell Your AI
 
@@ -26,16 +33,26 @@ reflex doctor
 
 ## Why Reflex MCP?
 
-Most AI automation tools either **hijack your cursor** or **send a full screenshot to the LLM on every click**. Reflex MCP runs locally in 3 fast tracks:
+**Playwright MCP** is great for full browser testing, and **Anthropic Computer Use** excels at general visual tasks. Reflex MCP solves a different pain: **ultra-light background execution without hijacking your cursor or burning tokens on repeat steps.**
 
-| | Reflex MCP | Vision Agents | Browser-Only MCP |
+| | **Reflex MCP** | **Playwright MCP** | **Computer Use / Vision Agents** |
 |---|---|---|---|
-| **Steals mouse / focus?** | No (background) | Usually yes | Browser only |
-| **Repeat workflow cost** | **0 LLM tokens** | Vision tokens every run | Re-plans every step |
-| **Python dependencies** | **0 (stdlib only)** | Heavy (Playwright, Pillow) | Node stack |
-| **Idle CPU** | **0.00%** (`kqueue` / `inotify` / in-process) | Polling / browser RAM | Browser RAM |
-| **Apps + Chrome CDP** | **Both** | Desktop only (slow) | Browser only |
-| **Human-Yield & drift guard** | **Yes** (auto-pause + `UNCERTAIN`) | Rare | Varies |
+| **Steals mouse / focus?** | **No** (background) | Browser tab only | Usually yes |
+| **Repeat workflow cost** | **0 LLM tokens** (compiled skills) | Re-plans every step | Vision tokens every run |
+| **External dependencies** | **0** (Python stdlib only) | Node + Playwright browser | Heavy vision / desktop stack |
+| **Idle CPU** | **0.00%** (`kqueue` / `inotify` / in-proc) | Browser process RAM | Polling / VM overhead |
+| **Desktop apps + Chrome CDP** | **Both** (incl. Chrome 136/144+) | Browser only | Desktop (slow) |
+| **Human-Yield & drift guard** | **Yes** (auto-pause + `UNCERTAIN`) | N/A | Rare |
+
+## Benchmarks (M1 Mac mini 8GB)
+
+| Operation | Measured Latency | Focus Stolen? | LLM Calls |
+|---|---|---|---|
+| `reflex_status` (in-process / File-IPC) | **0 ms** | No | 0 |
+| `reflex_cdp_batch` (Track 0 single WS) | **2–15 ms/step** | No | 0 |
+| `reflex_bg_see` (136 AX nodes + `state_id`) | **243 ms** | No | 0 |
+| End-to-End background flow (as in banner) | **2.01 s** | **No** | **1** |
+| Idle `reflex-daemon` (`kqueue` / `inotify`) | **0.00% CPU** | No | 0 |
 
 ## 3 Local Tracks
 
@@ -56,14 +73,8 @@ We keep expectations honest:
 | Background desktop windows / AX tree / clicks / typing | — | ✅ Yes (`cua-driver`) |
 
 OpenAI / DeepSeek function-calling schemas: `reflex-mcp --openai-tools`.  
-Per-client manual configs: [`mcp_configs/README_UNIVERSAL_AI.md`](./mcp_configs/README_UNIVERSAL_AI.md).
-
-## Example
-
-> *"Check my open Chrome tabs, fill the search box on GitHub with `reflex-mcp`, and save the flow as a reusable skill."*
-
-- Your AI calls `reflex_cdp_tabs` → `reflex_cdp_batch` (one WebSocket, a few ms/step).
-- Next time you just say *"run skill `github_search` with `query=mcp`"*, and it replays locally at **0 LLM tokens**.
+Per-client manual configs: [`mcp_configs/README_UNIVERSAL_AI.md`](./mcp_configs/README_UNIVERSAL_AI.md).  
+MCP Registry metadata: [`server.json`](./server.json).
 
 ## Platform Support
 
@@ -75,7 +86,7 @@ Per-client manual configs: [`mcp_configs/README_UNIVERSAL_AI.md`](./mcp_configs/
 
 ## Safety & Tests
 
-- **No blind retries**: Timed-out mutating actions return `UNCERTAIN` until re-observed with `reflex_bg_see`.
+- **Local-first & zero telemetry**: See [`SECURITY.md`](./SECURITY.md) for loopback-only IPC, `UNCERTAIN` no-blind-retry guard, and vulnerability reporting.
 - **Not for competitive online games** (anti-cheat blocks synthetic input).
 
 ```bash

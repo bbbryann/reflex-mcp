@@ -26,7 +26,7 @@ Prefer doing it yourself?
 
 ```bash
 pip install git+https://github.com/bbbryann/reflex-mcp.git && reflex-install
-reflex doctor
+reflex doctor   # short alias: `rf doctor`, `rf status`
 ```
 
 **No background daemon needed.** Every MCP client runs `reflex-mcp` directly in-process with **0 extra processes**. If you share one state across multiple AI clients, run `reflex-daemon` — it uses kernel wakeup (`kqueue` on macOS, `inotify` on Linux) for **0.00% idle CPU**.

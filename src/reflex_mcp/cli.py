@@ -51,7 +51,7 @@ def _parse_params(args: list[str]) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     if not args or args[0] in ("-h", "--help"):
-        print("Usage: reflex <doctor|status|reload|bg_windows|bg_see|bg_click|bg_type|bg_plan|skill_list|skill_run|cdp_tabs|cdp_batch|bg_ocr|bg_cursor> [params]")
+        print("Usage: rf (or reflex) <doctor|status|reload|bg_windows|bg_see|bg_click|bg_type|bg_plan|skill_list|skill_run|cdp_tabs|cdp_batch|bg_ocr|bg_cursor> [params]")
         return 0
     if args[0] == "doctor":
         print(json.dumps(collect_doctor_report(), ensure_ascii=False, indent=2))

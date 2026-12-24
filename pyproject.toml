@@ -48,6 +48,7 @@ Repository = "https://github.com/bbbryann/reflex-mcp"
 Issues = "https://github.com/bbbryann/reflex-mcp/issues"
 
 [project.scripts]
+rf = "reflex_mcp.cli:main"
 reflex = "reflex_mcp.cli:main"
 reflex-mcp = "reflex_mcp.mcp_server:main"
 reflex-daemon = "reflex_mcp.__main__:main"
